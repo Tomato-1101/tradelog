@@ -1,0 +1,88 @@
+#!/bin/bash
+# Windows の MT5（Exness）から復習用のデータを書き出して Mac の data/mt5/<取引日>/ へ取ってくる。
+#   scripts/mt5.sh install            書き出しの台本（apps/mt5/export_mt5.py）を Windows に置き、タスクを登録する
+#   scripts/mt5.sh export [日付...]   書き出して取ってくる（日付は取引日 YYYY-MM-DD。省略時は今の取引日）
+# 取引日は日本時間 07:00 から翌 07:00（金の毎日の休場が 07:00 前後なので、夜中の取引は前の日に入る）。
+# 書き出しは注文・決済を一切しない。Windows に要るのは Python と MetaQuotes 公式の MetaTrader5 部品（pip --user で入れた）。
+# SSH の中からは動いている MT5 に届かないので、利用者の画面の中で動くタスク（LogonType Interactive）を起こして動かす。
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+. "$HERE/win-lib.sh"
+
+TASK="tradelog-mt5-export"
+REMOTE_DIR="tradelog/mt5"            # %USERPROFILE% からの相対
+REMOTE_OUT="tradelog/data/mt5"
+PYW='C:\Users\Tomato\AppData\Local\Programs\Python\Python312\pythonw.exe'
+WAIT_SEC="${MT5_WAIT_SEC:-240}"      # 書き出しを待つ上限
+
+log() { echo "[mt5] $*"; }
+
+mt5_data_dir() {
+  if [ -n "${TRADELOG_DATA:-}" ]; then echo "$TRADELOG_DATA/mt5"; return; fi
+  local common
+  common="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common="$ROOT/.git"
+  echo "$(dirname "$common")/data/mt5"
+}
+
+# 今の取引日（日本時間 07:00 より前なら前の日）
+current_day() { TZ=Asia/Tokyo date -v-7H +%Y-%m-%d; }
+
+win_check_conf || exit 1
+win_shell || { log "Windows（$WIN_HOST）につながらない"; exit 1; }
+
+case "${1:-}" in
+  install)
+    win_put "$ROOT/apps/mt5/export_mt5.py" "$REMOTE_DIR/export_mt5.py" || { log "台本を送れなかった"; exit 1; }
+    win_ps "
+      # SSH のセッションでは USERDOMAIN が WORKGROUP になるので、実際のアカウント名（PC名\\ユーザー）を使う
+      \$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+      \$py = Join-Path \$env:USERPROFILE '$REMOTE_DIR\\export_mt5.py'.Replace('/', '\\')
+      \$a = New-ScheduledTaskAction -Execute '$PYW' -Argument ('\"' + \$py + '\"') -WorkingDirectory (Split-Path \$py)
+      \$p = New-ScheduledTaskPrincipal -UserId \$user -LogonType Interactive -RunLevel Limited
+      \$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+      Register-ScheduledTask -TaskName '$TASK' -Description 'tradelog: MT5 の約定・足・ティックを復習用に書き出す（注文はしない）' -Action \$a -Principal \$p -Settings \$s -Force | Out-Null
+      Get-ScheduledTask -TaskName '$TASK' | Select-Object TaskName, State | Format-List | Out-String"
+    ;;
+  export)
+    shift
+    days=("$@")
+    [ "${#days[@]}" -gt 0 ] || days=("$(current_day)")
+    for d in "${days[@]}"; do
+      [[ "$d" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { log "日付の形が違う: $d"; exit 1; }
+    done
+    rid="$(date +%s)-$$"
+    req="$(mktemp -t mt5req)"
+    trap 'rm -f "$req"' EXIT
+    printf '{"id":"%s","days":[%s]}\n' "$rid" "$(printf '"%s",' "${days[@]}" | sed 's/,$//')" >"$req"
+    win_put "$req" "$REMOTE_DIR/request.json" || { log "依頼を送れなかった"; exit 1; }
+    win_ps "Remove-Item (Join-Path \$env:USERPROFILE '$REMOTE_DIR\\status.json'.Replace('/', '\\')) -ErrorAction SilentlyContinue; Start-ScheduledTask -TaskName '$TASK'" >/dev/null || { log "タスクを起こせなかった（install 済みか確かめる）"; exit 1; }
+    log "書き出し中: ${days[*]}（最大 ${WAIT_SEC} 秒待つ）"
+    status="" t0=$SECONDS
+    while [ $((SECONDS - t0)) -lt "$WAIT_SEC" ]; do
+      sleep 3
+      status="$(win_ps "\$f = Join-Path \$env:USERPROFILE '$REMOTE_DIR\\status.json'.Replace('/', '\\'); if (Test-Path \$f) { Get-Content \$f -Raw -Encoding UTF8 }")"
+      if [ -n "$status" ] && printf '%s' "$status" | grep -q "\"request_id\": \"$rid\"\|\"error\""; then break; fi
+      status=""
+    done
+    [ -n "$status" ] || { log "${WAIT_SEC} 秒待っても終わらなかった"; exit 1; }
+    if ! printf '%s' "$status" | python3 -c 'import json,sys; s=json.load(sys.stdin); sys.exit(0 if s.get("ok") else 1)'; then
+      log "Windows で失敗した:"; printf '%s\n' "$status"; exit 1
+    fi
+    DEST="$(mt5_data_dir)"
+    for d in "${days[@]}"; do
+      listing="$(win_ps "\$d = Join-Path \$env:USERPROFILE '$REMOTE_OUT/$d'.Replace('/', '\\'); if (Test-Path \$d) { Get-ChildItem -LiteralPath \$d -File | Where-Object { \$_.Extension -ne '.part' } | ForEach-Object { \$_.Name + \"\`t\" + \$_.Length } }")"
+      mkdir -p "$DEST/$d"
+      n=0
+      while IFS=$'\t' read -r name size; do
+        [ -n "$name" ] || continue
+        case "$name" in *..*|*/*) continue ;; esac
+        win_get "$REMOTE_OUT/$d/$name" "$DEST/$d/$name.part" || { rm -f "$DEST/$d/$name.part"; log "取れなかった: $d/$name"; continue; }
+        if [ "$(stat -f%z "$DEST/$d/$name.part")" = "$size" ]; then mv -f "$DEST/$d/$name.part" "$DEST/$d/$name"; n=$((n + 1)); else rm -f "$DEST/$d/$name.part"; log "大きさが合わない: $d/$name"; fi
+      done <<<"$listing"
+      log "$d: $n ファイル → $DEST/$d（$(du -sh "$DEST/$d" | cut -f1)）"
+    done
+    ;;
+  *)
+    sed -n 2,7p "$0"; exit 1 ;;
+esac

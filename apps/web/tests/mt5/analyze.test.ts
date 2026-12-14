@@ -1,0 +1,87 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { type Deal, analyzeDay, buildPositions, loadDay } from '@/lib/mt5/analyze';
+import { type Bar, parabolicSar, rci, roundSteps, sma, stochastic, vwap, williamsR } from '@/lib/mt5/indicators';
+
+const deal = (o: Partial<Deal>): Deal => ({
+  ticket: 't', order: 'o', timeMs: 0, type: 0, entry: 0, positionId: 'p', reason: 0, volume: 1, price: 100,
+  commission: 0, swap: 0, profit: 0, fee: 0, symbol: 'XAUUSDm', comment: '', ...o,
+});
+
+describe('buildPositions', () => {
+  it('position_id でまとめ、損益はブローカーの数字（profit+commission+swap+fee）を足すだけ', () => {
+    const ps = buildPositions([
+      deal({ ticket: '1', positionId: 'A', type: 0, entry: 0, volume: 0.02, price: 100, timeMs: 1000, commission: -1 }),
+      deal({ ticket: '2', positionId: 'A', type: 1, entry: 1, volume: 0.01, price: 101, timeMs: 2000, profit: 10 }),
+      deal({ ticket: '3', positionId: 'A', type: 1, entry: 1, volume: 0.01, price: 103, timeMs: 3000, profit: 30, swap: -2, fee: -0.5 }),
+      deal({ ticket: '4', positionId: 'B', type: 1, entry: 0, volume: 0.01, price: 100, timeMs: 4000 }),
+      deal({ ticket: '5', positionId: '0', type: 2, entry: 0, profit: 50000 }), // 入金は除く
+      deal({ ticket: '6', positionId: 'C', type: 0, entry: 1, volume: 0.01, timeMs: 500, profit: 99 }), // 前の日に建てた物の決済
+    ]);
+    expect(ps.map((p) => p.id)).toEqual(['A', 'B']);
+    const a = ps[0];
+    expect(a.side).toBe('buy');
+    expect(a.pnl).toBeCloseTo(36.5, 9);
+    expect(a.closed).toBe(true);
+    expect(a.exitPrice).toBeCloseTo(102, 9);
+    expect(ps[1]).toMatchObject({ side: 'sell', closed: false, closeMs: null });
+  });
+});
+
+describe('indicators', () => {
+  const bars = (closes: number[]): Bar[] => closes.map((c, i) => ({ time: i * 60, open: c, high: c + 1, low: c - 1, close: c, tickVolume: 1, spread: 0 }));
+
+  it('SMA', () => {
+    expect(sma([1, 2, 3, 4], 2).slice(1)).toEqual([1.5, 2.5, 3.5]);
+  });
+  it('RCI: 上がり続けると +100、下がり続けると -100、同値は平均順位', () => {
+    expect(rci([1, 2, 3, 4, 5], 5)[4]).toBeCloseTo(100, 9);
+    expect(rci([5, 4, 3, 2, 1], 5)[4]).toBeCloseTo(-100, 9);
+    // 手計算: 古い順 [1,3,2]。最新(a=0)=2 は 2 位、a=1 の 3 は 1 位、a=2 の 1 は 3 位 → d = 1-2, 2-1, 3-3 → Σd²=2 → (1-12/24)*100=50
+    expect(rci([1, 3, 2], 3)[2]).toBeCloseTo(50, 9);
+  });
+  it('%R とストキャス: 高値で引けると %R=0・%K=100', () => {
+    const b = bars([1, 2, 3, 4, 5, 6, 7, 8]).map((x) => ({ ...x, high: x.close, low: x.close - 0.5 }));
+    expect(williamsR(b, 5)[7]).toBeCloseTo(0, 9);
+    expect(stochastic(b, 5, 3, 3).k[7]).toBeCloseTo(100, 9);
+  });
+  it('VWAP はサーバーの日付が変わるとやり直す', () => {
+    const b: Bar[] = [
+      { time: 86400 - 60, open: 10, high: 10, low: 10, close: 10, tickVolume: 1, spread: 0 },
+      { time: 86400, open: 20, high: 20, low: 20, close: 20, tickVolume: 3, spread: 0 },
+      { time: 86460, open: 40, high: 40, low: 40, close: 40, tickVolume: 1, spread: 0 },
+    ];
+    expect(vwap(b)).toEqual([10, 20, 25]);
+  });
+  it('SAR: 上げ続けると下、急落すると上に返る', () => {
+    const up = bars([10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+    const crash = bars([10, 9]).map((x, k) => ({ ...x, time: 1000 + k }));
+    const r = parabolicSar([...up, ...crash]);
+    expect(r.trend[10]).toBe(1);
+    expect(r.sar[10]).toBeLessThan(up[10].low);
+    expect(r.trend[11]).toBe(-1); // 急落した足が確定した所で返る
+    // 作りかけの足（最後）では返らない（MT5 と同じ）
+    expect(parabolicSar([...up, crash[0]]).trend[11]).toBe(1);
+  });
+  it('キリ番の刻みは RoundNumbers.mq5 と同じ', () => {
+    expect(roundSteps('XAUUSDm', 3700)).toEqual([10, 50, 100]);
+    expect(roundSteps('USTECm', 26000)).toEqual([100, 500, 1000]);
+    expect(roundSteps('USDJPYm', 155)).toEqual([0.5, 1, 5]);
+  });
+});
+
+// 実データでの照合（data/ は git に入らないので、手元にある時だけ）。
+// 正解値: 12/14 の取引日に建てた全ポジションの、MT5 の約定の損益の合計 -16,771 円（381 約定・190 ポジション）。
+const DAY = path.resolve(__dirname, '../../../../data/mt5/2026-12-14');
+describe.skipIf(!fs.existsSync(path.join(DAY, 'done.json')))('MT5 実データ 2026-12-14', () => {
+  it('ポジション数と損益の合計が MT5 の約定と一致する', () => {
+    const ts = analyzeDay(loadDay(DAY));
+    expect(ts.length).toBe(190);
+    expect(ts.every((t) => t.closed)).toBe(true);
+    expect(Math.round(ts.reduce((s, t) => s + t.pnl, 0))).toBe(-16771);
+    const big = ts.reduce((a, b) => (a.pnl < b.pnl ? a : b));
+    expect(big).toMatchObject({ id: '1572842501', symbol: 'USTECm', volume: 3, pnl: -9539 });
+    expect(ts.filter((t) => t.ctx).length).toBe(190);
+  });
+});

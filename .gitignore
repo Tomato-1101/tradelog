@@ -80,3 +80,6 @@ docs/design-references/markers/
 # Windows 小窓のビルド生成物
 apps/panel-win/bin/
 apps/panel-win/obj/
+
+# MT5 の書き出し（scripts/mt5.sh が Windows から回収。本人の取引データ）
+data/mt5/

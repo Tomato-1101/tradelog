@@ -14,6 +14,7 @@
     "db:push": "prisma db push",
     "db:generate": "prisma generate",
     "daily": "tsx scripts/daily.ts",
+    "mt5:review": "tsx scripts/mt5-review.ts",
     "import:sbi": "tsx scripts/import-sbi.ts",
     "import:sbi-orders": "tsx scripts/import-sbi-orders.ts",
     "db:studio": "prisma studio"
