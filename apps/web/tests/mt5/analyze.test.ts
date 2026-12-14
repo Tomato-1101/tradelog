@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { type Deal, analyzeDay, buildPositions, loadDay } from '@/lib/mt5/analyze';
@@ -78,12 +79,33 @@ const DAY = path.resolve(__dirname, '../../../../data/mt5/2026-12-14');
 describe.skipIf(!fs.existsSync(path.join(DAY, 'done.json')))('MT5 実データ 2026-12-14', () => {
   it('ポジション数と損益の合計が MT5 の約定と一致する', () => {
     const ts = analyzeDay(loadDay(DAY));
-    expect(ts.length).toBe(195);
-    expect(ts.every((t) => t.closed)).toBe(true);
-    expect(Math.round(ts.reduce((s, t) => s + t.pnl, 0))).toBe(-16600);
+    // 12/14 の取引日（日本時間 07:00 まで）の途中で書き出し直すと回数が増えるので、決まった数ではなく約定との一致で見る
+    expect(ts.length).toBeGreaterThanOrEqual(195);
+    const d = loadDay(DAY);
+    const ids = new Set(ts.map((t) => t.id));
+    const fromDeals = d.deals.filter((x) => ids.has(x.positionId) && (x.type === 0 || x.type === 1))
+      .reduce((s, x) => s + x.profit + x.commission + x.swap + x.fee, 0);
+    expect(Math.round(ts.reduce((s, t) => s + t.pnl, 0))).toBe(Math.round(fromDeals));
     const big = ts.reduce((a, b) => (a.pnl < b.pnl ? a : b));
     expect(big).toMatchObject({ id: '1572842501', symbol: 'USTECm', volume: 3, pnl: -9539 });
-    expect(ts.filter((t) => t.ctx).length).toBe(195);
+    expect(ts.filter((t) => t.ctx).length).toBe(ts.length);
     expect(ts.every((t) => t.ctx!.er20 >= 0 && t.ctx!.er20 <= 1)).toBe(true);
+  });
+});
+
+describe('入りの理由（EntryReason の CSV）', () => {
+  it('ポジション ID で付き、同じポジションを押し直したら後の方が勝つ。押していない物は null', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt5-why-'));
+    fs.writeFileSync(path.join(dir, 'account.json'), JSON.stringify({ range_server: ['2026-12-14T00:00:00', '2026-12-15T00:00:00'] }));
+    fs.writeFileSync(path.join(dir, 'symbols.json'), '{}');
+    const H = 'ticket,order,time_msc,type,entry,position_id,reason,volume,price,commission,swap,profit,fee,symbol,comment';
+    const t0 = Date.parse('2026-12-14T14:31:12Z');
+    fs.writeFileSync(path.join(dir, 'deals.csv'), [H,
+      `1,1,${t0},0,0,100,0,0.05,26417,0,0,0,0,USTECm,`, `2,2,${t0 + 16000},1,1,100,0,0.05,26453,0,0,290,0,USTECm,`,
+      `3,3,${t0 + 60000},1,0,200,0,0.05,26500,0,0,0,0,USTECm,`, `4,4,${t0 + 70000},0,1,200,0,0.05,26490,0,0,50,0,USTECm,`].join('\n'));
+    fs.writeFileSync(path.join(dir, 'entry_reasons.csv'), ['position_id,deal_time_msc,symbol,reason,tagged_at',
+      `100,${t0},USTECm,なんとなく,2026.12.14 14:31:20`, `100,${t0},USTECm,押し目・戻り,2026.12.14 14:31:25`].join('\n'));
+    const ts = analyzeDay(loadDay(dir));
+    expect(ts.map((t) => [t.id, t.why])).toEqual([['100', '押し目・戻り'], ['200', null]]);
   });
 });

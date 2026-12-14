@@ -21,6 +21,8 @@ export type Account = { currency: string; server_offset_sec: number; day: string
 export type DayData = {
   dir: string; account: Account; deals: Deal[]; symbols: Record<string, SymbolInfo>;
   rates: Record<string, Record<string, Bar[]>>; ticks: Record<string, Tick[]>;
+  /** 入りの理由（MT5 の EntryReason のボタン）。ポジション ID → 理由。後から押した方が勝つ */
+  reasons: Record<string, string>;
 };
 
 const num = (s: string) => (s === '' || s == null ? NaN : Number(s));
@@ -53,7 +55,10 @@ export function loadDay(dir: string): DayData {
     m = f.match(/^ticks_(.+)\.csv\.gz$/);
     if (m) ticks[m[1]] = readCsv(path.join(dir, f)).map((r) => ({ timeMs: num(r.time_msc), bid: num(r.bid), ask: num(r.ask) }));
   }
-  return { dir, account, deals, symbols, rates, ticks };
+  const reasons: Record<string, string> = {};
+  const rf = path.join(dir, 'entry_reasons.csv');
+  if (fs.existsSync(rf)) for (const r of readCsv(rf)) if (r.position_id && r.reason) reasons[r.position_id] = r.reason;
+  return { dir, account, deals, symbols, rates, ticks, reasons };
 }
 
 // ---------- ポジション ----------
@@ -329,13 +334,13 @@ export function excursion(d: DayData, p: Position): Excursion | null {
 
 // ---------- 集計 ----------
 
-export type Trade = Position & { ctx: EntryContext | null; ex: Excursion | null };
+export type Trade = Position & { ctx: EntryContext | null; ex: Excursion | null; why: string | null };
 
 export function analyzeDay(d: DayData): Trade[] {
   const [fromS, toS] = d.account.range_server.map((s) => Date.parse(s + 'Z'));
   return buildPositions(d.deals)
     .filter((p) => p.openMs >= fromS && p.openMs < toS)
-    .map((p) => ({ ...p, ctx: entryContext(d, p), ex: excursion(d, p) }));
+    .map((p) => ({ ...p, ctx: entryContext(d, p), ex: excursion(d, p), why: d.reasons[p.id] ?? null }));
 }
 
 export type Group = { n: number; wins: number; pnl: number; winRate: number; avg: number };

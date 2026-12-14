@@ -106,6 +106,8 @@ case "${1:-}" in
         win_get "$REMOTE_OUT/$d/$name" "$DEST/$d/$name.part" || { rm -f "$DEST/$d/$name.part"; log "取れなかった: $d/$name"; continue; }
         if [ "$(stat -f%z "$DEST/$d/$name.part")" = "$size" ]; then mv -f "$DEST/$d/$name.part" "$DEST/$d/$name"; n=$((n + 1)); else rm -f "$DEST/$d/$name.part"; log "大きさが合わない: $d/$name"; fi
       done <<<"$listing"
+      # 理由のファイルは押した日にしか無い。Windows 側で無くなった時に古い物を残さない
+      grep -q '^entry_reasons.csv'$'\t' <<<"$listing" || rm -f "$DEST/$d/entry_reasons.csv"
       log "$d: $n ファイル → $DEST/$d（$(du -sh "$DEST/$d" | cut -f1)）"
     done
     ;;

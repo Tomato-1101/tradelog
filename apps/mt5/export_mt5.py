@@ -109,6 +109,20 @@ def export_day(day, out_root, offset):
         deals = tuple(deals) + tuple(x for x in extra if x.ticket not in known)
     write_csv(os.path.join(out, "deals.csv"), DEAL_FIELDS, deals)
     write_csv(os.path.join(out, "orders.csv"), ORDER_FIELDS, orders)
+    # 入りの理由（MT5 の自作インジケーター EntryReason が MQL5\Files\tradelog に書く）のうち、この日のポジションの分
+    counts_reasons = 0
+    dst = os.path.join(out, "entry_reasons.csv")
+    if os.path.exists(dst):
+        os.remove(dst)
+    src = os.path.join(mt5.terminal_info().data_path, "MQL5", "Files", "tradelog", "entry_reasons.csv")
+    if os.path.exists(src) and pos_ids:
+        with open(src, encoding="utf-8-sig", newline="") as f:
+            rows = [r for r in csv.reader(f) if r and r[0] != "position_id" and r[0].isdigit() and int(r[0]) in pos_ids]
+        with open(dst, "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["position_id", "deal_time_msc", "symbol", "reason", "tagged_at"])
+            w.writerows(rows)
+        counts_reasons = len(rows)
 
     ai = mt5.account_info()
     acct = {"login": ai.login, "server": ai.server, "currency": ai.currency, "leverage": ai.leverage,
@@ -130,7 +144,7 @@ def export_day(day, out_root, offset):
     with open(os.path.join(out, "symbols.json"), "w", encoding="utf-8") as f:
         json.dump(syminfo, f, ensure_ascii=False, indent=1)
 
-    counts = {"deals": len(deals), "orders": len(orders), "rates": {}, "ticks": {}}
+    counts = {"deals": len(deals), "orders": len(orders), "reasons": counts_reasons, "rates": {}, "ticks": {}}
     for s in symbols:
         for name, tf, back in RATE_SPANS:
             r = mt5.copy_rates_range(s, tf, as_utc(d_from - dt.timedelta(days=back)), as_utc(d_to))

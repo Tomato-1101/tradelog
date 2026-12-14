@@ -101,6 +101,11 @@ function review(day: string): void {
   const reasons = [...new Set(closed.map((t) => t.closeReason ?? -1))];
   out.push('- 決済の仕方: ' + reasons.map((r) => { const ts = closed.filter((t) => (t.closeReason ?? -1) === r); return `${REASON_LABEL[r] ?? r} ${ts.length}回 ${yen(ts.reduce((s, t) => s + t.pnl, 0))}`; }).join('、'));
 
+  // 入りの理由（MT5 の EntryReason で押した物）
+  const whys = [...new Set(closed.map((t) => t.why ?? '（押していない）'))];
+  out.push(`\n## 入りの理由（入った直後に MT5 のボタンで押した物）\n${HEAD}`);
+  for (const w of whys) out.push(row(w, closed.filter((t) => (t.why ?? '（押していない）') === w)));
+
   // 手法の決まりごと
   const c = closed.filter((t) => t.ctx);
   out.push('\n## 手法の決まりを守れたか（入った瞬間の 1 分足。作りかけの足を含む）\n');
