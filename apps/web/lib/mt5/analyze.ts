@@ -120,6 +120,10 @@ export type EntryContext = {
   priorBreak: string | null;       // 直近 3 本で抜けた前の高値/安値（入った方向に抜けた物）
   priorBounce: string | null;      // 前の高値/安値に 0.3ATR 以内まで寄ってから入った方向へ戻した
   aboveMa200: boolean | null; ma20Slope: number;
+  /** 直前 20 本（確定した 1 分足）の一方向度＝進んだ幅÷通った道のり。MT5 の MarketGauge と同じ式 */
+  er20: number;
+  /** 直前 20 本の進んだ向きと同じ向きに入ったか（追いかけ）。逆なら逆張り */
+  er20Chase: boolean;
   bbPos: number;                   // BB の中での位置（0=下限 1=上限）
 };
 
@@ -271,6 +275,11 @@ export function entryContext(d: DayData, p: Position): EntryContext | null {
   const spread = t0.length ? t0[t0.length - 1].ask - t0[t0.length - 1].bid : null;
   const m5s = higherTfSar(d.rates[p.symbol]?.M5, p.openMs), m15s = higherTfSar(d.rates[p.symbol]?.M15, p.openMs);
   const ma20 = sma(close, 20);
+  const k = L - 1; // 確定した最後の足
+  let path = 0;
+  for (let i = k - 19; i <= k; i++) path += Math.abs(close[i] - close[i - 1]);
+  const mv = close[k] - close[k - 20];
+  const er20 = path > 0 ? Math.abs(mv) / path : 0;
   return {
     atr: a, spread, sarTrend: trend[L], sarAligned: trend[L] === dir,
     m5SarAligned: m5s == null ? null : m5s === dir, m15SarAligned: m15s == null ? null : m15s === dir,
@@ -278,6 +287,7 @@ export function entryContext(d: DayData, p: Position): EntryContext | null {
     levels: lv, touched, touchReversal, nearestRound, priorLevels: { above, below }, priorBreak, priorBounce,
     aboveMa200: Number.isFinite(lv.MA200) ? (p.entryPrice > lv.MA200) === (dir > 0) : null,
     ma20Slope: (ma20[L] - ma20[L - 5]) / a,
+    er20, er20Chase: mv * dir > 0,
     bbPos: (p.entryPrice - lv.BB下) / (lv.BB上 - lv.BB下),
   };
 }

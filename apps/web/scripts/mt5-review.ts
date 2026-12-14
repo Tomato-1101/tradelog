@@ -116,6 +116,11 @@ function review(day: string): void {
   out.push(split('前の高値・安値の近く（0.3ATR 以内）で止まって戻した所か', c, (t) => t.ctx!.priorBounce != null, '攻防で反発', 'それ以外'));
   out.push(split('MA200 の入った方向の側にいたか（買いなら上）', c, (t) => t.ctx!.aboveMa200, 'MA200 の順方向', '逆側'));
   out.push(split('MA20 が入った方向へ傾いていたか', c, (t) => Math.sign(t.ctx!.ma20Slope) === (t.side === 'buy' ? 1 : -1), '傾きと同じ', '逆'));
+  out.push('### 直前 20 本の一方向度（MT5 の MarketGauge の色）と入った向き\n一方向度＝20 本で進んだ幅÷通った道のり。0.30 未満＝もみ合い（緑）、0.45 以上＝一方向（赤）。\n' + HEAD);
+  for (const [name, chase] of [['逆張り', false], ['追いかけ', true]] as const)
+    for (const [lab, lo, hi] of [['もみ合い', 0, 0.3], ['間', 0.3, 0.45], ['一方向', 0.45, 2]] as const)
+      out.push(row(`${lab}で${name}`, c.filter((t) => t.ctx!.er20Chase === chase && t.ctx!.er20 >= lo && t.ctx!.er20 < hi)));
+  out.push('');
   out.push(`### 触れていた線ごと（反発側で入った物）\n${HEAD}`);
   const lines = [...new Set(c.flatMap((t) => t.ctx!.touchReversal))];
   for (const l of lines) out.push(row(l, c.filter((t) => t.ctx!.touchReversal.includes(l))));

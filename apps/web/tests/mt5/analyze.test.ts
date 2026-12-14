@@ -72,16 +72,18 @@ describe('indicators', () => {
 });
 
 // 実データでの照合（data/ は git に入らないので、手元にある時だけ）。
-// 正解値: 12/14 の取引日に建てた全ポジションの、MT5 の約定の損益の合計 -16,771 円（381 約定・190 ポジション）。
+// 正解値: 12/14 の取引日に建てた全ポジションの、MT5 の約定の損益の合計 -16,600 円（391 約定・195 ポジション。
+// 12/15 0 時台の書き出し直し。deals.csv から別の計算で数えた値）。
 const DAY = path.resolve(__dirname, '../../../../data/mt5/2026-12-14');
 describe.skipIf(!fs.existsSync(path.join(DAY, 'done.json')))('MT5 実データ 2026-12-14', () => {
   it('ポジション数と損益の合計が MT5 の約定と一致する', () => {
     const ts = analyzeDay(loadDay(DAY));
-    expect(ts.length).toBe(190);
+    expect(ts.length).toBe(195);
     expect(ts.every((t) => t.closed)).toBe(true);
-    expect(Math.round(ts.reduce((s, t) => s + t.pnl, 0))).toBe(-16771);
+    expect(Math.round(ts.reduce((s, t) => s + t.pnl, 0))).toBe(-16600);
     const big = ts.reduce((a, b) => (a.pnl < b.pnl ? a : b));
     expect(big).toMatchObject({ id: '1572842501', symbol: 'USTECm', volume: 3, pnl: -9539 });
-    expect(ts.filter((t) => t.ctx).length).toBe(190);
+    expect(ts.filter((t) => t.ctx).length).toBe(195);
+    expect(ts.every((t) => t.ctx!.er20 >= 0 && t.ctx!.er20 <= 1)).toBe(true);
   });
 });

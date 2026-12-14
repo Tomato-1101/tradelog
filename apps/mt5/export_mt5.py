@@ -167,6 +167,21 @@ def export_day(day, out_root, offset):
     return counts
 
 
+def scan_days(n, offset):
+    """前 n 日の取引日ごとの「建てた回数」を数える（どの日を書き出す価値があるか決めるため）。"""
+    today = (dt.datetime.now(JST) - dt.timedelta(hours=DAY_START_HOUR_JST)).date()
+    first, _ = day_range_server(today - dt.timedelta(days=n), offset)
+    _, last = day_range_server(today, offset)
+    counts = {}
+    for x in mt5.history_deals_get(as_utc(first), as_utc(last)) or ():
+        if x.entry != 0 or not x.symbol:
+            continue
+        jst = dt.datetime.fromtimestamp(x.time - offset, dt.timezone.utc).astimezone(JST)
+        day = (jst - dt.timedelta(hours=DAY_START_HOUR_JST)).date().isoformat()
+        counts[day] = counts.get(day, 0) + 1
+    return dict(sorted(counts.items()))
+
+
 def main():
     base = os.path.dirname(os.path.abspath(__file__))
     req_path = os.path.join(base, "request.json")
@@ -176,7 +191,7 @@ def main():
         with open(req_path, encoding="utf-8") as f:
             req = json.load(f)
         out_root = os.path.expandvars(req.get("out", r"%USERPROFILE%\tradelog\data\mt5"))
-        days = [dt.date.fromisoformat(x) for x in req["days"]]
+        days = [dt.date.fromisoformat(x) for x in req.get("days", [])]
         status["request_id"] = req.get("id")
         if not mt5.initialize(path=TERMINAL):
             raise RuntimeError(f"initialize failed: {mt5.last_error()}")
@@ -185,6 +200,8 @@ def main():
             if offset is None:
                 raise RuntimeError("サーバー時刻のずれを測れない（ティックが取れない）")
             status["server_offset_sec"] = offset
+            if req.get("scan_days"):
+                status["scan"] = scan_days(int(req["scan_days"]), offset)
             status["days"] = {d.isoformat(): export_day(d, out_root, offset) for d in days}
             status["ok"] = True
         finally:

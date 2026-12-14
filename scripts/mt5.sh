@@ -2,6 +2,8 @@
 # Windows の MT5（Exness）から復習用のデータを書き出して Mac の data/mt5/<取引日>/ へ取ってくる。
 #   scripts/mt5.sh install            書き出しの台本（apps/mt5/export_mt5.py）を Windows に置き、タスクを登録する
 #   scripts/mt5.sh export [日付...]   書き出して取ってくる（日付は取引日 YYYY-MM-DD。省略時は今の取引日）
+#   scripts/mt5.sh ind                apps/mt5/indicators/*.mq5 を Windows の MQL5\Indicators\tradelog に置いてコンパイルする
+#   scripts/mt5.sh scan [日数]        前 N 日（既定 90）の取引日ごとの建てた回数だけを出す（何も書き出さない）
 # 取引日は日本時間 07:00 から翌 07:00（金の毎日の休場が 07:00 前後なので、夜中の取引は前の日に入る）。
 # 書き出しは注文・決済を一切しない。Windows に要るのは Python と MetaQuotes 公式の MetaTrader5 部品（pip --user で入れた）。
 # SSH の中からは動いている MT5 に届かないので、利用者の画面の中で動くタスク（LogonType Interactive）を起こして動かす。
@@ -44,20 +46,40 @@ case "${1:-}" in
       Register-ScheduledTask -TaskName '$TASK' -Description 'tradelog: MT5 の約定・足・ティックを復習用に書き出す（注文はしない）' -Action \$a -Principal \$p -Settings \$s -Force | Out-Null
       Get-ScheduledTask -TaskName '$TASK' | Select-Object TaskName, State | Format-List | Out-String"
     ;;
-  export)
-    shift
-    days=("$@")
-    [ "${#days[@]}" -gt 0 ] || days=("$(current_day)")
-    for d in "${days[@]}"; do
+  ind)
+    IND_REMOTE="AppData/Roaming/MetaQuotes/Terminal/53785E099C927DB68A545C249CDBCE06/MQL5/Indicators/tradelog"
+    win_ps "New-Item -ItemType Directory -Force (Join-Path \$env:USERPROFILE '$IND_REMOTE'.Replace('/', '\\')) | Out-Null" >/dev/null
+    rc=0
+    for f in "$ROOT"/apps/mt5/indicators/*.mq5; do
+      b="$(basename "$f" .mq5)"
+      win_put "$f" "$IND_REMOTE/$b.mq5" || { log "送れなかった: $b"; rc=1; continue; }
+      out="$(win_ps "
+        \$d = Join-Path \$env:USERPROFILE '$IND_REMOTE'.Replace('/', '\\')
+        \$src = Join-Path \$d '$b.mq5'; \$lg = Join-Path \$d '$b.log'
+        Remove-Item \$lg -ErrorAction SilentlyContinue
+        Start-Process -Wait -FilePath 'C:\\Program Files\\MetaTrader 5 EXNESS\\MetaEditor64.exe' -ArgumentList ('/compile:\"' + \$src + '\"'), ('/log:\"' + \$lg + '\"')
+        if (Test-Path \$lg) { Get-Content \$lg -Encoding Unicode | Select-String -Pattern 'error|warning|Result' | % { \$_.Line } }
+        if (Test-Path (Join-Path \$d '$b.ex5')) { 'EX5 ' + (Get-Item (Join-Path \$d '$b.ex5')).LastWriteTime.ToString('s') }")"
+      log "$b: $(printf '%s' "$out" | tr '\r' ' ' | tail -5)"
+      printf '%s' "$out" | grep -q 'Result: 0 errors' || rc=1
+    done
+    exit $rc
+    ;;
+  export|scan)
+    mode="$1"; shift
+    scan_n=0; days=()
+    if [ "$mode" = scan ]; then scan_n="${1:-90}"; [[ "$scan_n" =~ ^[0-9]+$ ]] || { log "日数の形が違う: $scan_n"; exit 1; }
+    else days=("$@"); [ "${#days[@]}" -gt 0 ] || days=("$(current_day)"); fi
+    for d in "${days[@]+"${days[@]}"}"; do
       [[ "$d" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { log "日付の形が違う: $d"; exit 1; }
     done
     rid="$(date +%s)-$$"
     req="$(mktemp -t mt5req)"
     trap 'rm -f "$req"' EXIT
-    printf '{"id":"%s","days":[%s]}\n' "$rid" "$(printf '"%s",' "${days[@]}" | sed 's/,$//')" >"$req"
+    printf '{"id":"%s","scan_days":%s,"days":[%s]}\n' "$rid" "$scan_n" "$( [ "${#days[@]}" -gt 0 ] && printf '"%s",' "${days[@]}" | sed 's/,$//')" >"$req"
     win_put "$req" "$REMOTE_DIR/request.json" || { log "依頼を送れなかった"; exit 1; }
     win_ps "Remove-Item (Join-Path \$env:USERPROFILE '$REMOTE_DIR\\status.json'.Replace('/', '\\')) -ErrorAction SilentlyContinue; Start-ScheduledTask -TaskName '$TASK'" >/dev/null || { log "タスクを起こせなかった（install 済みか確かめる）"; exit 1; }
-    log "書き出し中: ${days[*]}（最大 ${WAIT_SEC} 秒待つ）"
+    log "書き出し中: ${days[*]:-} ${scan_n/#0/}（最大 ${WAIT_SEC} 秒待つ）"
     status="" t0=$SECONDS
     while [ $((SECONDS - t0)) -lt "$WAIT_SEC" ]; do
       sleep 3
@@ -68,6 +90,10 @@ case "${1:-}" in
     [ -n "$status" ] || { log "${WAIT_SEC} 秒待っても終わらなかった"; exit 1; }
     if ! printf '%s' "$status" | python3 -c 'import json,sys; s=json.load(sys.stdin); sys.exit(0 if s.get("ok") else 1)'; then
       log "Windows で失敗した:"; printf '%s\n' "$status"; exit 1
+    fi
+    if [ "$mode" = scan ]; then
+      printf '%s' "$status" | python3 -c 'import json,sys; s=json.load(sys.stdin); c=s.get("scan",{}); [print(d, n) for d,n in c.items()]; print("合計", len(c), "日", sum(c.values()), "回")'
+      exit 0
     fi
     DEST="$(mt5_data_dir)"
     for d in "${days[@]}"; do
