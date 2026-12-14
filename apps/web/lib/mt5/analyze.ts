@@ -351,3 +351,26 @@ export function group(ts: Trade[]): Group {
 
 export const jst = (ms: number) => new Date(ms + 9 * 3600_000).toISOString().slice(11, 19);
 export const jstHour = (ms: number) => new Date(ms + 9 * 3600_000).getUTCHours();
+
+// ---------- 落ち着きの警告（MT5 の TodayStats）の見直し用 ----------
+
+export type CalmTag = { streak: number; hold: 'loser' | 'winner' | 'none'; recentLow: boolean | null };
+type CalmIn = { openMs: number; closeMs: number | null; pnl: number };
+
+/** 入った時点の状態。連敗は入る前に閉じた物を閉じた順に数え、0 円は飛ばす。hold は入った時に持っていた物の最後の結果（画面では含み損益で見る）。
+ *  recentLow は入る前に閉じた直近 10 回で勝ちが半分未満か（10 回たまっていなければ null）。TodayStats と同じ数え方 */
+export function calmTags<T extends CalmIn>(ts: T[]): CalmTag[] {
+  const closed = ts.filter((t) => t.closeMs != null).sort((a, b) => a.closeMs! - b.closeMs!);
+  return ts.map((t) => {
+    const before = closed.filter((p) => p !== t && p.closeMs! <= t.openMs);
+    let streak = 0;
+    for (let i = before.length - 1; i >= 0; i--) {
+      if (before[i].pnl < 0) streak++;
+      else if (before[i].pnl > 0) break;
+    }
+    const last = before.slice(-10);
+    const held = ts.filter((o) => o !== t && o.openMs < t.openMs && (o.closeMs ?? Infinity) > t.openMs);
+    const hold = held.some((o) => o.pnl < 0) ? 'loser' : held.length ? 'winner' : 'none';
+    return { streak, hold, recentLow: last.length < 10 ? null : last.filter((p) => p.pnl > 0).length * 2 < 10 };
+  });
+}

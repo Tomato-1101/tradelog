@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  type Trade, OSC, OSC_LABEL, REASON_LABEL, analyzeDay, group, jst, jstHour, loadDay,
+  type CalmTag, type Trade, OSC, calmTags, OSC_LABEL, REASON_LABEL, analyzeDay, group, jst, jstHour, loadDay,
 } from '@/lib/mt5/analyze';
 
 const ROOT = path.resolve(__dirname, '../../..');
@@ -125,6 +125,25 @@ function review(day: string): void {
   for (const [name, chase] of [['逆張り', false], ['追いかけ', true]] as const)
     for (const [lab, lo, hi] of [['もみ合い', 0, 0.3], ['間', 0.3, 0.45], ['一方向', 0.45, 2]] as const)
       out.push(row(`${lab}で${name}`, c.filter((t) => t.ctx!.er20Chase === chase && t.ctx!.er20 >= lo && t.ctx!.er20 < hi)));
+  out.push('');
+  // 落ち着きの警告の見直し用（本人の方針: 警告の決まりは日が増えるたびに見直して変える）
+  const prevDays = fs.readdirSync(path.join(ROOT, 'data/mt5')).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d < day)
+    .map((d) => path.join(ROOT, 'data/mt5', d, 'trades.jsonl')).filter((f) => fs.existsSync(f));
+  const past = prevDays.map((f) => fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as Trade).filter((t) => t.closed));
+  out.push(`### 落ち着きの警告（MT5 の TodayStats）の見直し用\n入った時点の状態ごと。左が今日、右が ${prevDays.length + 1} 日分の合計（日ごとに数えて足した）。警告の線（黄 3 連敗・赤 5 連敗・含み損への追加）を変えるかの材料。\n`);
+  out.push('| 区分 | 今日 回数 | 勝率 | 損益 | 合計 回数 | 勝率 | 損益 |\n|---|---:|---:|---:|---:|---:|---:|');
+  const tagged = [closed, ...past].map((ts) => { const tags = calmTags(ts); return ts.map((t, i) => ({ t, k: tags[i] })); });
+  const calmRow = (label: string, f: (k: CalmTag) => boolean) => {
+    const a = group(tagged[0].filter((x) => f(x.k)).map((x) => x.t)), b = group(tagged.flat().filter((x) => f(x.k)).map((x) => x.t));
+    return `| ${label} | ${a.n} | ${pct(a.winRate)} | ${yen(a.pnl)} | ${b.n} | ${pct(b.winRate)} | ${yen(b.pnl)} |`;
+  };
+  for (const [l, lo, hi] of [['0 連敗', 0, 0], ['1 連敗', 1, 1], ['2 連敗', 2, 2], ['3〜4 連敗（黄）', 3, 4], ['5 連敗以上（赤）', 5, 999]] as const)
+    out.push(calmRow(`入る時点で ${l}`, (k) => k.streak >= lo && k.streak <= hi));
+  out.push(calmRow('負けで終わるポジションを持ったまま（赤）', (k) => k.hold === 'loser'));
+  out.push(calmRow('勝ちで終わるポジションを持ったまま', (k) => k.hold === 'winner'));
+  out.push(calmRow('何も持たずに', (k) => k.hold === 'none'));
+  out.push(calmRow('直近 10 回で勝ちが半分未満（黄）', (k) => k.recentLow === true));
+  out.push(calmRow('直近 10 回で勝ちが半分以上', (k) => k.recentLow === false));
   out.push('');
   out.push(`### 触れていた線ごと（反発側で入った物）\n${HEAD}`);
   const lines = [...new Set(c.flatMap((t) => t.ctx!.touchReversal))];

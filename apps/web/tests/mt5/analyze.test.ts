@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { type Deal, analyzeDay, buildPositions, loadDay } from '@/lib/mt5/analyze';
+import { type Deal, analyzeDay, buildPositions, calmTags, loadDay } from '@/lib/mt5/analyze';
 import { type Bar, parabolicSar, rci, roundSteps, sma, stochastic, vwap, williamsR } from '@/lib/mt5/indicators';
 
 const deal = (o: Partial<Deal>): Deal => ({
@@ -107,5 +107,22 @@ describe('入りの理由（EntryReason の CSV）', () => {
       `100,${t0},USTECm,なんとなく,2026.12.14 14:31:20`, `100,${t0},USTECm,押し目・戻り,2026.12.14 14:31:25`].join('\n'));
     const ts = analyzeDay(loadDay(dir));
     expect(ts.map((t) => [t.id, t.why])).toEqual([['100', '押し目・戻り'], ['200', null]]);
+  });
+});
+
+describe('calmTags（TodayStats の警告と同じ数え方）', () => {
+  it('連敗は入る前に閉じた物だけ・0 円は飛ばす。持っていた物の結果と直近 10 回', () => {
+    const t = (o: number, c: number, pnl: number) => ({ openMs: o, closeMs: c, pnl });
+    const ts = [t(0, 10, -1), t(20, 30, 0), t(40, 50, -1), t(60, 100, -5), t(70, 80, 3), t(110, 120, 1)];
+    expect(calmTags(ts)).toEqual([
+      { streak: 0, hold: 'none', recentLow: null },
+      { streak: 1, hold: 'none', recentLow: null },
+      { streak: 1, hold: 'none', recentLow: null },
+      { streak: 2, hold: 'none', recentLow: null },
+      { streak: 2, hold: 'loser', recentLow: null },   // 60〜100 の負けを持ったまま
+      { streak: 1, hold: 'none', recentLow: null },    // 80 の勝ち → 100 の負けで 1 連敗
+    ]);
+    const many = Array.from({ length: 11 }, (_, i) => t(i * 10, i * 10 + 5, i < 6 ? -1 : 1));
+    expect(calmTags(many)[10].recentLow).toBe(true);   // 前の 10 回は 4 勝 6 敗
   });
 });
