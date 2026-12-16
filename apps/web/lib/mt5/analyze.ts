@@ -23,7 +23,15 @@ export type DayData = {
   rates: Record<string, Record<string, Bar[]>>; ticks: Record<string, Tick[]>;
   /** 入りの理由（MT5 の EntryReason のボタン）。ポジション ID → 理由。後から押した方が勝つ */
   reasons: Record<string, string>;
+  /** 「自由に書く」窓で入りに付けた文（ボタンに無い理由）。ポジション ID → 書いた順 */
+  notes: Record<string, string[]>;
+  /** 入りが無い時に書いたメモ（entry_notes.csv）。時刻はサーバー時刻の文字列のまま */
+  memos: { at: string; atJst: string; symbol: string; text: string }[];
 };
+
+/** EntryReason のボタン（InpReasons の初期値と同じ）。これに無い理由は「自由に書く」窓の文として分ける。
+ *  ボタンを変えたらここも揃える（12-16 から自由に書いた文も同じ entry_reasons.csv に入るため） */
+export const ENTRY_BUTTONS = ['オシの勢い', '線タッチ逆張り', '押し目・戻り', 'キリ番で反発', 'キリ番を抜け', '高安の攻防', 'なんとなく'];
 
 const num = (s: string) => (s === '' || s == null ? NaN : Number(s));
 
@@ -56,9 +64,18 @@ export function loadDay(dir: string): DayData {
     if (m) ticks[m[1]] = readCsv(path.join(dir, f)).map((r) => ({ timeMs: num(r.time_msc), bid: num(r.bid), ask: num(r.ask) }));
   }
   const reasons: Record<string, string> = {};
+  const notes: Record<string, string[]> = {};
   const rf = path.join(dir, 'entry_reasons.csv');
-  if (fs.existsSync(rf)) for (const r of readCsv(rf)) if (r.position_id && r.reason) reasons[r.position_id] = r.reason;
-  return { dir, account, deals, symbols, rates, ticks, reasons };
+  if (fs.existsSync(rf)) for (const r of readCsv(rf)) {
+    if (!r.position_id || !r.reason) continue;
+    if (ENTRY_BUTTONS.includes(r.reason)) reasons[r.position_id] = r.reason;
+    else (notes[r.position_id] ??= []).push(r.reason);
+  }
+  const mf = path.join(dir, 'entry_notes.csv');
+  const memos = fs.existsSync(mf)
+    ? readCsv(mf).filter((r) => r.text).map((r) => ({ at: r.noted_at, atJst: r.noted_at_jst, symbol: r.symbol, text: r.text }))
+    : [];
+  return { dir, account, deals, symbols, rates, ticks, reasons, notes, memos };
 }
 
 // ---------- ポジション ----------
@@ -334,13 +351,13 @@ export function excursion(d: DayData, p: Position): Excursion | null {
 
 // ---------- 集計 ----------
 
-export type Trade = Position & { ctx: EntryContext | null; ex: Excursion | null; why: string | null };
+export type Trade = Position & { ctx: EntryContext | null; ex: Excursion | null; why: string | null; notes: string[] };
 
 export function analyzeDay(d: DayData): Trade[] {
   const [fromS, toS] = d.account.range_server.map((s) => Date.parse(s + 'Z'));
   return buildPositions(d.deals)
     .filter((p) => p.openMs >= fromS && p.openMs < toS)
-    .map((p) => ({ ...p, ctx: entryContext(d, p), ex: excursion(d, p), why: d.reasons[p.id] ?? null }));
+    .map((p) => ({ ...p, ctx: entryContext(d, p), ex: excursion(d, p), why: d.reasons[p.id] ?? null, notes: d.notes[p.id] ?? [] }));
 }
 
 export type Group = { n: number; wins: number; pnl: number; winRate: number; avg: number };

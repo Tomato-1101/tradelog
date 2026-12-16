@@ -127,6 +127,33 @@ def export_day(day, out_root, offset):
             w.writerow(["position_id", "deal_time_msc", "symbol", "reason", "tagged_at"])
             w.writerows(rows)
         counts_reasons = len(rows)
+    # 入りが無い時に「自由に書く」窓で残したメモ（EntryReason が entry_notes.csv に書く。12-16 から）のうち、この取引日の分
+    counts_notes = 0
+    dst = os.path.join(out, "entry_notes.csv")
+    if os.path.exists(dst):
+        os.remove(dst)
+    src = os.path.join(mt5.terminal_info().data_path, "MQL5", "Files", "tradelog", "entry_notes.csv")
+    if os.path.exists(src):
+        with open(src, "rb") as f:
+            head = f.read(2)
+        enc = "utf-16" if head in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+        rows = []
+        with open(src, encoding=enc, newline="") as f:
+            for r in csv.reader(f):
+                if len(r) < 4 or r[0] == "noted_at":
+                    continue
+                try:
+                    at = dt.datetime.strptime(r[0], "%Y.%m.%d %H:%M:%S")   # サーバー時刻
+                except ValueError:
+                    continue
+                if d_from <= at < d_to:
+                    rows.append(r[:3] + [",".join(r[3:])])
+        if rows:
+            with open(dst, "w", encoding="utf-8", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["noted_at", "noted_at_jst", "symbol", "text"])
+                w.writerows(rows)
+        counts_notes = len(rows)
 
     ai = mt5.account_info()
     acct = {"login": ai.login, "server": ai.server, "currency": ai.currency, "leverage": ai.leverage,
@@ -148,7 +175,7 @@ def export_day(day, out_root, offset):
     with open(os.path.join(out, "symbols.json"), "w", encoding="utf-8") as f:
         json.dump(syminfo, f, ensure_ascii=False, indent=1)
 
-    counts = {"deals": len(deals), "orders": len(orders), "reasons": counts_reasons, "rates": {}, "ticks": {}}
+    counts = {"deals": len(deals), "orders": len(orders), "reasons": counts_reasons, "notes": counts_notes, "rates": {}, "ticks": {}}
     for s in symbols:
         for name, tf, back in RATE_SPANS:
             r = mt5.copy_rates_range(s, tf, as_utc(d_from - dt.timedelta(days=back)), as_utc(d_to))

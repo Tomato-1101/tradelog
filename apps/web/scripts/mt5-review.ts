@@ -102,9 +102,19 @@ function review(day: string): void {
   out.push('- 決済の仕方: ' + reasons.map((r) => { const ts = closed.filter((t) => (t.closeReason ?? -1) === r); return `${REASON_LABEL[r] ?? r} ${ts.length}回 ${yen(ts.reduce((s, t) => s + t.pnl, 0))}`; }).join('、'));
 
   // 入りの理由（MT5 の EntryReason で押した物）
-  const whys = [...new Set(closed.map((t) => t.why ?? '（押していない）'))];
+  const whyOf = (t: Trade) => t.why ?? (t.notes.length ? '（ボタン無し・文だけ書いた）' : '（押していない・書いていない）');
+  const whys = [...new Set(closed.map(whyOf))];
   out.push(`\n## 入りの理由（入った直後に MT5 のボタンで押した物）\n${HEAD}`);
-  for (const w of whys) out.push(row(w, closed.filter((t) => (t.why ?? '（押していない）') === w)));
+  for (const w of whys) out.push(row(w, closed.filter((t) => whyOf(t) === w)));
+  const noted = closed.filter((t) => t.notes.length);
+  if (noted.length) {
+    out.push(`\n## 自由に書いた理由（「自由に書く」窓。${noted.length} 回）\n\n| 入った時刻 | 銘柄 | 売買 | ボタン | 損益 | 書いた文 |\n|---|---|---|---|---:|---|`);
+    for (const t of noted) out.push(`| ${jst(t.openMs)} | ${t.symbol} | ${t.side === 'buy' ? '買い' : '売り'} | ${t.why ?? '-'} | ${yen(t.pnl)} | ${t.notes.join(' / ').replace(/\|/g, '｜')} |`);
+  }
+  if (d.memos.length) {
+    out.push(`\n## 入りが無い時のメモ（${d.memos.length} 件）\n`);
+    for (const m of d.memos) out.push(`- ${m.atJst.slice(11, 16)} ${m.symbol}: ${m.text}`);
+  }
 
   // 手法の決まりごと
   const c = closed.filter((t) => t.ctx);

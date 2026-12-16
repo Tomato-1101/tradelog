@@ -3,17 +3,19 @@
 //|  15 分足・1 時間足の山と谷（前後 3 本より高い/安い足）のうち、      |
 //|  その後まだ抜かれていない物を、今の値段に近い順に上下 3 本ずつ。   |
 //|  前日（日本時間 7:00 区切り）の高値・安値も引く。                   |
-//|  抜かれたら消える。                                                 |
+//|  抜かれた線は InpKeepMin 分（既定 15 分）だけ細い破線で残してから消す|
+//|  （2026-12-15 本人「突破したらすぐ消えるのを、10〜15 分は残して」）  |
 //|  2026-12-15 tradelog で 7 日分の 1 分足を調べた所、15 分足の山と谷 |
 //|  は 4 銘柄とも、触れた後にランダムな線より「抜けやすかった」        |
 //|  （跳ね返り 42〜53%、ランダム 54〜59%）。跳ね返りの壁と決めつけず、 |
 //|  抜けたら走りやすい所として見る。売買はしない                      |
 //+------------------------------------------------------------------+
 #property copyright "Tomato"
-#property version   "1.00"
+#property version   "1.10"
 #property indicator_chart_window
 #property indicator_buffers 0
 #property indicator_plots   0
+#include <DiagMark.mqh>   // 診断（2026-12-16）: 止まった時にどの処理の中かを残す
 
 input bool   InpM15        = true;   // 15 分足の山と谷
 input bool   InpH1         = true;   // 1 時間足の山と谷
@@ -21,6 +23,7 @@ input bool   InpPrevDay    = true;   // 前日の高値・安値
 input int    InpPivot      = 3;      // 山・谷とみなす前後の本数
 input int    InpPerSide    = 3;      // 上下それぞれ何本まで
 input int    InpLookback   = 400;    // 何本さかのぼって探すか（各時間足）
+input int    InpKeepMin    = 15;     // 抜かれた線を残す分数（0 ならすぐ消す）
 input int    InpDayStartSv = 22;     // 1 日の区切り（サーバー時刻の時。Exness は GMT+0 なので 22 時 = 日本時間 7 時）
 input color  InpHighColor  = C'255,150,60';
 input color  InpLowColor   = C'90,180,255';
@@ -32,6 +35,15 @@ input int    InpFontSize   = 8;
 struct Level { double v; datetime t; string tag; int width; int style; color c; };
 Level g_lv[];
 datetime g_lastBuild = 0;
+// 札はチャートの右端に固定する（チャートを横に動かしても流れない）。キリ番の数字（RoundNumbers）の左に並べる
+// （2026-12-15 mt5-scalp-windows 側で直した。tradelog の元にも同じ直しが要る）
+double g_k = 1.0;
+int    Px(int v) { return (int)MathRound(v * g_k); }
+string g_sig = "";                 // 今描いている線の組（変わった時だけ描き直す）
+double g_pmax = 0, g_pmin = 0;     // 札の高さを最後に合わせた時の値段の幅
+long   g_h = 0;
+uint   g_lastPlace = 0;
+int    g_tick = 0;
 
 void Add(double v, datetime t, string tag, int width, int style, color c)
 {
@@ -41,7 +53,32 @@ void Add(double v, datetime t, string tag, int width, int style, color c)
    g_lv[n].v = v; g_lv[n].t = t; g_lv[n].tag = tag; g_lv[n].width = width; g_lv[n].style = style; g_lv[n].c = c;
 }
 
-// tf の山と谷のうち、今もまだ抜かれていない物を、近い順に上下 InpPerSide 本ずつ足す
+// 線 lvl が抜かれた時刻。tf の足 r[j] の中を 1 分足で調べる（1 時間足の始まりで数えると最大 59 分早くなるため）
+datetime BreakTime(ENUM_TIMEFRAMES tf, datetime barT, double lvl, bool up)
+{
+   MqlRates m[];
+   int n = CopyRates(_Symbol, PERIOD_M1, barT, barT + PeriodSeconds(tf) - 1, m);
+   for(int i = 0; i < n; i++) if(up ? m[i].high >= lvl : m[i].low <= lvl) return m[i].time;
+   return barT;
+}
+
+// 抜かれてから InpKeepMin 分以内か。i の山（up）/谷 の後で最初に抜いた足を探す
+bool RecentlyBroken(const MqlRates &r[], int n, int i, bool up, ENUM_TIMEFRAMES tf, datetime now)
+{
+   if(InpKeepMin <= 0) return false;
+   double lvl = up ? r[i].high : r[i].low;
+   datetime keep = now - InpKeepMin * 60;
+   for(int j = i + 1; j < n; j++)
+   {
+      if(up ? r[j].high < lvl : r[j].low > lvl) continue;
+      if(r[j].time + PeriodSeconds(tf) <= keep) return false;   // その足が終わる前に残す時間が過ぎている
+      return BreakTime(tf, r[j].time, lvl, up) >= keep;
+   }
+   return false;
+}
+
+// tf の山と谷のうち、今もまだ抜かれていない物を、近い順に上下 InpPerSide 本ずつ足す。
+// 抜かれてから InpKeepMin 分以内の物は、細い破線で別に足す（本数には数えない）
 void Pivots(ENUM_TIMEFRAMES tf, string name, int width)
 {
    MqlRates r[];
@@ -49,7 +86,8 @@ void Pivots(ENUM_TIMEFRAMES tf, string name, int width)
    int n = CopyRates(_Symbol, tf, 0, InpLookback, r);
    if(n < InpPivot * 2 + 2) return;
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   double hv[], lv[]; datetime ht[], lt[];
+   datetime now = TimeCurrent();
+   double hv[], lv[], bv[]; datetime ht[], lt[], bt[]; bool bu[];
    int k = InpPivot;
    // 最後の足（作りかけ）は山・谷の判定に使わない。右側の k 本が確定している足だけ
    for(int i = k; i + k <= n - 2; i++)
@@ -66,17 +104,24 @@ void Pivots(ENUM_TIMEFRAMES tf, string name, int width)
          double mx = bid;
          for(int j = i + 1; j < n; j++) mx = MathMax(mx, r[j].high);
          if(mx < r[i].high) { int m = ArraySize(hv); ArrayResize(hv, m + 1); ArrayResize(ht, m + 1); hv[m] = r[i].high; ht[m] = r[i].time; }
+         else if(RecentlyBroken(r, n, i, true, tf, now))
+         { int m = ArraySize(bv); ArrayResize(bv, m + 1); ArrayResize(bt, m + 1); ArrayResize(bu, m + 1); bv[m] = r[i].high; bt[m] = r[i].time; bu[m] = true; }
       }
       if(isL)
       {
          double mn = bid;
          for(int j = i + 1; j < n; j++) mn = MathMin(mn, r[j].low);
          if(mn > r[i].low) { int m = ArraySize(lv); ArrayResize(lv, m + 1); ArrayResize(lt, m + 1); lv[m] = r[i].low; lt[m] = r[i].time; }
+         else if(RecentlyBroken(r, n, i, false, tf, now))
+         { int m = ArraySize(bv); ArrayResize(bv, m + 1); ArrayResize(bt, m + 1); ArrayResize(bu, m + 1); bv[m] = r[i].low; bt[m] = r[i].time; bu[m] = false; }
       }
    }
    // 抜かれていない山は新しい物ほど低い（近い）ので、後ろから取る
    for(int c = 0, i = ArraySize(hv) - 1; i >= 0 && c < InpPerSide; i--, c++) Add(hv[i], ht[i], name + "高", width, STYLE_SOLID, InpHighColor);
    for(int c = 0, i = ArraySize(lv) - 1; i >= 0 && c < InpPerSide; i--, c++) Add(lv[i], lt[i], name + "安", width, STYLE_SOLID, InpLowColor);
+   // 破線は太さ 1 でないと点線にならないので 1 にする
+   for(int i = 0; i < ArraySize(bv); i++)
+      Add(bv[i], bt[i], name + (bu[i] ? "高" : "安") + "抜け", 1, STYLE_DASH, bu[i] ? InpHighColor : InpLowColor);
 }
 
 datetime DayStart(datetime t)
@@ -117,6 +162,13 @@ void Build()
    if(InpPrevDay) PrevDay();
 }
 
+string Sig()
+{
+   string s = "";
+   for(int i = 0; i < ArraySize(g_lv); i++) s += DoubleToString(g_lv[i].v, _Digits) + g_lv[i].tag + ";";
+   return s;
+}
+
 void Draw()
 {
    ObjectsDeleteAll(0, PFX);
@@ -133,20 +185,68 @@ void Draw()
       ObjectSetInteger(0, ln, OBJPROP_SELECTABLE, false);
       ObjectSetInteger(0, ln, OBJPROP_HIDDEN, true);
       ObjectSetString(0, ln, OBJPROP_TOOLTIP, g_lv[i].tag + " " + DoubleToString(g_lv[i].v, _Digits));
-      ObjectCreate(0, tx, OBJ_TEXT, 0, right, g_lv[i].v);
+      // 札は時刻ではなく画面の右上の角から測る（チャートを動かしても右端に残る）
+      ObjectCreate(0, tx, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, tx, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
+      ObjectSetInteger(0, tx, OBJPROP_ANCHOR, ANCHOR_RIGHT_LOWER);
       ObjectSetString(0, tx, OBJPROP_TEXT, g_lv[i].tag);
       ObjectSetString(0, tx, OBJPROP_FONT, "Meiryo UI");
       ObjectSetInteger(0, tx, OBJPROP_FONTSIZE, InpFontSize);
       ObjectSetInteger(0, tx, OBJPROP_COLOR, g_lv[i].c);
-      ObjectSetInteger(0, tx, OBJPROP_ANCHOR, ANCHOR_LEFT_LOWER);
       ObjectSetInteger(0, tx, OBJPROP_SELECTABLE, false);
       ObjectSetInteger(0, tx, OBJPROP_HIDDEN, true);
+   }
+   g_sig = Sig();
+   Place(true);
+}
+
+// 札を線の高さに合わせる。値段の幅も高さも前と同じなら何もしない
+void Place(bool force)
+{
+   long   h    = ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
+   double pmax = ChartGetDouble(0, CHART_PRICE_MAX, 0);
+   double pmin = ChartGetDouble(0, CHART_PRICE_MIN, 0);
+   g_lastPlace = GetTickCount();
+   if(h <= 0 || pmax <= pmin) return;
+   if(!force && h == g_h && pmax == g_pmax && pmin == g_pmin) return;
+   g_h = h; g_pmax = pmax; g_pmin = pmin;
+   // キリ番の数字（Arial 8・右端から 4px）の幅を測って、その左に置く
+   uint w = 0, th = 0;
+   TextSetFont("Arial", -80);
+   TextGetSize(DoubleToString(MathRound(SymbolInfoDouble(_Symbol, SYMBOL_BID)), 0), w, th);
+   int xd = 4 + (int)MathRound(w * g_k) + Px(6);
+   int top = Px(38);   // 右上の残り時間の数字（ScalpPanel）と QuickTrade の札の下から
+   for(int i = 0; i < ArraySize(g_lv); i++)
+   {
+      string tx = PFX + "T" + (string)i;
+      int y = (int)MathRound((pmax - g_lv[i].v) * h / (pmax - pmin));
+      bool show = g_lv[i].v < pmax && g_lv[i].v > pmin && y >= top;
+      ObjectSetInteger(0, tx, OBJPROP_TIMEFRAMES, show ? OBJ_ALL_PERIODS : OBJ_NO_PERIODS);
+      ObjectSetInteger(0, tx, OBJPROP_XDISTANCE, xd);
+      ObjectSetInteger(0, tx, OBJPROP_YDISTANCE, y);
    }
    ChartRedraw(0);
 }
 
-int OnInit() { EventSetTimer(2); Build(); Draw(); return INIT_SUCCEEDED; }
+int OnInit()
+{
+   int dpi = TerminalInfoInteger(TERMINAL_SCREEN_DPI);
+   g_k = (dpi > 96) ? dpi / 96.0 : 1.0;
+   EventSetMillisecondTimer(500);
+   Build(); Draw();
+   return INIT_SUCCEEDED;
+}
 void OnDeinit(const int reason) { EventKillTimer(); ObjectsDeleteAll(0, PFX); ChartRedraw(0); }
-// 2 秒ごとに作り直す（抜かれた線を消す・新しくできた山と谷を足す）
-void OnTimer() { Build(); Draw(); }
-int OnCalculate(const int rates_total, const int prev_calculated, const int begin, const double &price[]) { return rates_total; }
+// 0.5 秒ごとに札の高さを合わせ、2 秒ごとに線を調べ直す（抜かれた線を消す・新しい山と谷を足す）。
+// 線の組が変わった時だけ描き直す（毎回消して描き直すと、同じ銘柄のインジケーターが待たされる）
+void OnTimer()
+{ DG_MARK("HighLowLines.OnTimer");
+   if(++g_tick % 4 == 0) { Build(); if(Sig() != g_sig) { Draw(); return; } }
+   Place(false);
+}
+void OnChartEvent(const int id, const long &lp, const double &dp, const string &sp)
+{ DG_MARK("HighLowLines.OnChartEvent");
+   // 縦に引いている間は細かく来るので 0.06 秒に 1 回まで（最後の分は 0.5 秒ごとのタイマーで追いつく）
+   if(id == CHARTEVENT_CHART_CHANGE && GetTickCount() - g_lastPlace >= 60) Place(false);
+}
+int OnCalculate(const int rates_total, const int prev_calculated, const int begin, const double &price[]) { DG_MARK("HighLowLines.OnCalculate"); return rates_total; }

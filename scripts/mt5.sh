@@ -50,6 +50,12 @@ case "${1:-}" in
     IND_REMOTE="AppData/Roaming/MetaQuotes/Terminal/53785E099C927DB68A545C249CDBCE06/MQL5/Indicators/tradelog"
     win_ps "New-Item -ItemType Directory -Force (Join-Path \$env:USERPROFILE '$IND_REMOTE'.Replace('/', '\\')) | Out-Null" >/dev/null
     rc=0
+    # 部品が読む DiagMark.mqh（止まりの診断。正本は Windows の mt5-scalp-windows の include。12-16）が無い時だけ置く。
+    # ある時は向こうの版を使う（上書きしない）
+    inc="AppData/Roaming/MetaQuotes/Terminal/53785E099C927DB68A545C249CDBCE06/MQL5/Include/DiagMark.mqh"
+    if [ "$(win_ps "Test-Path (Join-Path \$env:USERPROFILE '$inc'.Replace('/', '\\'))" | tr -d '\r' | tail -1)" != True ]; then
+      win_put "$ROOT/apps/mt5/include/DiagMark.mqh" "$inc" && log "DiagMark.mqh を置いた"
+    fi
     # 名前を付けたらその部品だけ送る（例: ind TodayStats）。省くと全部
     shift; files=()
     if [ "$#" -gt 0 ]; then for n in "$@"; do files+=("$ROOT/apps/mt5/indicators/$n.mq5"); done

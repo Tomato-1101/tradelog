@@ -8,10 +8,11 @@
 //|  左の列（銘柄一覧とポジションの窓）の一番下に描く。売買はしない      |
 //+------------------------------------------------------------------+
 #property copyright "Tomato"
-#property version   "1.00"
+#property version   "1.01"
 #property indicator_chart_window
 #property indicator_buffers 0
 #property indicator_plots   0
+#include <DiagMark.mqh>   // 診断（2026-12-16）: 止まった時にどの処理の中かを残す
 
 input string InpSymbols  = "USTEC,XAUUSD,BTCUSDT,JP225";   // 銘柄（末尾の m などは自動で補う）
 input string InpLabels   = "ナスダック,金,BTC,日経";        // 出す名前
@@ -24,6 +25,32 @@ input int    InpFontSize = 9;
 input string InpFont     = "Meiryo UI";
 
 #define PFX "MG_"
+#include <Generic\HashMap.mqh>
+// ---------- 変わった設定だけ MT5 に送る（2026-12-15） ----------
+// 部品の設定はチャートの処理待ちの列に積まれ、ObjectFind・ChartGetInteger などはその列が空くまで待つ。
+// 毎秒すべての部品の全部の設定を送り直し、ObjectFind で有るか確かめると、値動きが速い時に列が伸び、
+// この銘柄のインジケーター全部が待たされて、チャートの足が止まる。
+// 前回送った値を覚えて変わった物だけ送り、何も変わらなければ描き直しも頼まない
+CHashMap<string, string> g_sent;
+bool g_dirty = false;
+bool Changed(const string key, const string val)
+{
+   string old;
+   if(g_sent.TryGetValue(key, old)) { if(old == val) return false; g_sent.TrySetValue(key, val); }
+   else g_sent.Add(key, val);
+   g_dirty = true;
+   return true;
+}
+// true = 初めて作る部品（作る処理を続けて書く）
+bool Made(const string name) { return Changed(name + "|made", "1"); }
+void SetI(const string name, const ENUM_OBJECT_PROPERTY_INTEGER p, const long v)
+{ if(Changed(name + "|i" + (string)(int)p, (string)v)) ObjectSetInteger(0, name, p, v); }
+void SetS(const string name, const ENUM_OBJECT_PROPERTY_STRING p, const string v)
+{ if(Changed(name + "|s" + (string)(int)p, v)) ObjectSetString(0, name, p, v); }
+void Redraw() { if(g_dirty) { g_dirty = false; ChartRedraw(0); } }
+// チャートの幅・高さ（開いた時と、チャートが変わった時だけ読み直す）
+int g_W = 0, g_H = 0;
+void ReadSize() { g_W = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS, 0); g_H = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0); }
 
 string g_sym[], g_lab[];
 double g_base[];          // ふだんの ATR（中央値）
@@ -83,7 +110,7 @@ double Base(string s)
 
 void Rect(string name, int x, int y, int w, int h, color bg)
 {
-   if(ObjectFind(0, name) < 0)
+   if(Made(name))
    {
       ObjectCreate(0, name, OBJ_RECTANGLE_LABEL, 0, 0, 0);
       ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
@@ -91,17 +118,17 @@ void Rect(string name, int x, int y, int w, int h, color bg)
       ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
       ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
    }
-   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
-   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
-   ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
-   ObjectSetInteger(0, name, OBJPROP_YSIZE, h);
-   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
-   ObjectSetInteger(0, name, OBJPROP_COLOR, bg);
+   SetI(name, OBJPROP_XDISTANCE, x);
+   SetI(name, OBJPROP_YDISTANCE, y);
+   SetI(name, OBJPROP_XSIZE, w);
+   SetI(name, OBJPROP_YSIZE, h);
+   SetI(name, OBJPROP_BGCOLOR, bg);
+   SetI(name, OBJPROP_COLOR, bg);
 }
 
 void Text(string name, int x, int y, string s, color c, int size, string tip = "")
 {
-   if(ObjectFind(0, name) < 0)
+   if(Made(name))
    {
       ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
       ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
@@ -110,18 +137,18 @@ void Text(string name, int x, int y, string s, color c, int size, string tip = "
       ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
       ObjectSetString(0, name, OBJPROP_FONT, InpFont);
    }
-   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
-   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
-   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, size);
-   ObjectSetInteger(0, name, OBJPROP_COLOR, c);
-   ObjectSetString(0, name, OBJPROP_TEXT, s);
-   ObjectSetString(0, name, OBJPROP_TOOLTIP, tip == "" ? "\n" : tip);
+   SetI(name, OBJPROP_XDISTANCE, x);
+   SetI(name, OBJPROP_YDISTANCE, y);
+   SetI(name, OBJPROP_FONTSIZE, size);
+   SetI(name, OBJPROP_COLOR, c);
+   SetS(name, OBJPROP_TEXT, s);
+   SetS(name, OBJPROP_TOOLTIP, tip == "" ? "\n" : tip);
 }
 
 void Draw()
 {
-   int W = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS, 0);
-   int H = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
+   if(g_W <= 0) ReadSize();
+   int W = g_W, H = g_H;
    int n = ArraySize(g_sym);
    int lh = Px(InpFontSize * 2 + 4), pad = Px(4);
    int w = W - Px(8), x0 = Px(4);
@@ -157,7 +184,7 @@ void Draw()
       Text(row + "st", x0 + w - pad * 2 - Px(InpFontSize * 7), y + Px(3), st, C'240,240,240', InpFontSize, tip);
       y += lh + Px(2);
    }
-   ChartRedraw(0);
+   Redraw();
 }
 
 int OnInit()
@@ -181,10 +208,10 @@ int OnInit()
    return INIT_SUCCEEDED;
 }
 
-void OnDeinit(const int reason) { EventKillTimer(); ObjectsDeleteAll(0, PFX); ChartRedraw(0); }
-void OnTimer() { Draw(); }
+void OnDeinit(const int reason) { EventKillTimer(); ObjectsDeleteAll(0, PFX); g_sent.Clear(); ChartRedraw(0); }
+void OnTimer() { DG_MARK("MarketGauge.OnTimer"); Draw(); }
 void OnChartEvent(const int id, const long &lp, const double &dp, const string &sp)
-{
-   if(id == CHARTEVENT_CHART_CHANGE) Draw();
+{ DG_MARK("MarketGauge.OnChartEvent");
+   if(id == CHARTEVENT_CHART_CHANGE) { ReadSize(); Draw(); }
 }
-int OnCalculate(const int rates_total, const int prev_calculated, const int begin, const double &price[]) { return rates_total; }
+int OnCalculate(const int rates_total, const int prev_calculated, const int begin, const double &price[]) { DG_MARK("MarketGauge.OnCalculate"); return rates_total; }

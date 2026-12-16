@@ -108,6 +108,27 @@ describe('入りの理由（EntryReason の CSV）', () => {
     const ts = analyzeDay(loadDay(dir));
     expect(ts.map((t) => [t.id, t.why])).toEqual([['100', '押し目・戻り'], ['200', null]]);
   });
+
+  it('ボタンに無い理由（自由に書く窓の文）はボタンの理由を上書きせず notes に入る。入りが無い時のメモも読む', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt5-note-'));
+    fs.writeFileSync(path.join(dir, 'account.json'), JSON.stringify({ range_server: ['2026-12-14T00:00:00', '2026-12-15T00:00:00'] }));
+    fs.writeFileSync(path.join(dir, 'symbols.json'), '{}');
+    const H = 'ticket,order,time_msc,type,entry,position_id,reason,volume,price,commission,swap,profit,fee,symbol,comment';
+    const t0 = Date.parse('2026-12-14T14:31:12Z');
+    fs.writeFileSync(path.join(dir, 'deals.csv'), [H,
+      `1,1,${t0},0,0,100,0,0.05,26417,0,0,0,0,USTECm,`, `2,2,${t0 + 16000},1,1,100,0,0.05,26453,0,0,290,0,USTECm,`,
+      `3,3,${t0 + 60000},1,0,200,0,0.05,26500,0,0,0,0,USTECm,`, `4,4,${t0 + 70000},0,1,200,0,0.05,26490,0,0,50,0,USTECm,`].join('\n'));
+    fs.writeFileSync(path.join(dir, 'entry_reasons.csv'), ['position_id,deal_time_msc,symbol,reason,tagged_at',
+      `100,${t0},USTECm,キリ番で反発,2026.12.14 14:31:20`, `100,${t0},USTECm,前日安値まで来たのでナンピン覚悟で入った,2026.12.14 14:31:40`,
+      `200,${t0 + 60000},USTECm,勢いで,2026.12.14 14:32:20`].join('\n'));
+    fs.writeFileSync(path.join(dir, 'entry_notes.csv'), ['noted_at,noted_at_jst,symbol,text',
+      '2026.12.14 15:35:28,2026.12.15 00:35:28,USTECm,欲張って下がった'].join('\n'));
+    const d = loadDay(dir);
+    const ts = analyzeDay(d);
+    expect(ts.map((t) => [t.id, t.why, t.notes])).toEqual([
+      ['100', 'キリ番で反発', ['前日安値まで来たのでナンピン覚悟で入った']], ['200', null, ['勢いで']]]);
+    expect(d.memos).toEqual([{ at: '2026.12.14 15:35:28', atJst: '2026.12.15 00:35:28', symbol: 'USTECm', text: '欲張って下がった' }]);
+  });
 });
 
 describe('calmTags（TodayStats の警告と同じ数え方）', () => {
