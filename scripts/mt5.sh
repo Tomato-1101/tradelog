@@ -50,8 +50,22 @@ case "${1:-}" in
     IND_REMOTE="AppData/Roaming/MetaQuotes/Terminal/53785E099C927DB68A545C249CDBCE06/MQL5/Indicators/tradelog"
     win_ps "New-Item -ItemType Directory -Force (Join-Path \$env:USERPROFILE '$IND_REMOTE'.Replace('/', '\\')) | Out-Null" >/dev/null
     rc=0
-    for f in "$ROOT"/apps/mt5/indicators/*.mq5; do
+    # 名前を付けたらその部品だけ送る（例: ind TodayStats）。省くと全部
+    shift; files=()
+    if [ "$#" -gt 0 ]; then for n in "$@"; do files+=("$ROOT/apps/mt5/indicators/$n.mq5"); done
+    else files=("$ROOT"/apps/mt5/indicators/*.mq5); fi
+    for f in "${files[@]}"; do
       b="$(basename "$f" .mq5)"
+      [ -f "$f" ] || { log "無い: $f"; rc=1; continue; }
+      # Windows 側だけで直された版（別の作業が Windows で直接直した物）を上書きしない。
+      # Windows の中身（改行の違いは無視）が、手元の版とも最後のコミットの版とも違えば止める。FORCE=1 で送る
+      remote="$(win_ps "\$p = Join-Path \$env:USERPROFILE '$IND_REMOTE/$b.mq5'.Replace('/', '\\')
+        if (Test-Path \$p) { \$b = [IO.File]::ReadAllBytes(\$p) | ? { \$_ -ne 13 }; -join ([Security.Cryptography.SHA256]::Create().ComputeHash([byte[]]\$b) | % { \$_.ToString('x2') }) } else { 'none' }" | tr -d '\r' | tail -1)"
+      here="$(tr -d '\r' <"$f" | shasum -a 256 | cut -c1-64)"
+      committed="$(git -C "$ROOT" show "HEAD:apps/mt5/indicators/$b.mq5" 2>/dev/null | tr -d '\r' | shasum -a 256 | cut -c1-64)"
+      if [ "$remote" != none ] && [ "$remote" != "$here" ] && [ "$remote" != "$committed" ] && [ "${FORCE:-0}" != 1 ]; then
+        log "送らない: $b（Windows 側が手元とも最後のコミットとも違う。別の作業が直した版を取り込んでから FORCE=1 で送る）"; rc=1; continue
+      fi
       win_put "$f" "$IND_REMOTE/$b.mq5" || { log "送れなかった: $b"; rc=1; continue; }
       out="$(win_ps "
         \$d = Join-Path \$env:USERPROFILE '$IND_REMOTE'.Replace('/', '\\')
