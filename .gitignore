@@ -83,3 +83,6 @@ apps/panel-win/obj/
 
 # MT5 の書き出し（scripts/mt5.sh が Windows から回収。本人の取引データ）
 data/mt5/
+
+# ほかの人の取引データ（スクショ・書き起こし。第三者の実データなので公開しない）
+data/people/
