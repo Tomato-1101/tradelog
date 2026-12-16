@@ -2,7 +2,7 @@
 //| EntryReason.mq5 — 入った直後に「なぜ入ったか」をボタン 1 回で残す   |
 //|  左の列のチャートに付ける（MarketGauge の上に並ぶ）。               |
 //|  「自由に書く」で開く窓（tools\note_input.py）に文字数の制限なしで  |
-//|  書いて Ctrl+Enter でも、押した時の直前の入りに付く。入りが無ければ  |
+//|  書いて Enter でも、押した時の直前の入りに付く。入りが無ければ      |
 //|  押した時刻付きのメモとして entry_notes.csv に残す（12-16）          |
 //|  押すと、直前 InpWindowSec 秒に建てたポジション（まだ理由が無い物。 |
 //|  全部付いていたら付け直し）に、その理由を付ける。                   |
@@ -210,7 +210,7 @@ bool Note(string t, datetime at)
 // 自由に書く窓（tools\note_input.py）: MT5 の入力欄は 63 文字までしか入らないので、
 // 「自由に書く」ボタンで別の窓を開いて書く（2026-12-16 本人「文字入力は無制限にできたらいい」。MT5 の入力欄は消した）。
 // 押す → 付ける先（直前 InpWindowSec 秒の入り）をここで決め、頼みの番号を REQ に書く → 窓の係が REQ を消して窓を開く
-// → Ctrl+Enter で note_res_<番号>.txt に 1 行（Esc は空のファイル = やめた）→ 1 秒ごとに読み、保存できてから消す。
+// → Enter で note_res_<番号>.txt に 1 行（Esc は空のファイル = やめた）→ 1 秒ごとに読み、保存できてから消す。
 // 書いている間に別の入りがあっても、そちらには付けない。番号ごとのファイルなので、別のチャートの頼みや前の文を取り違えない
 #define REQ "tradelog\\note_req.txt"
 string   g_pTok = "";                 // 窓に頼んでいる番号（空 = 頼んでいない）
@@ -361,10 +361,10 @@ void Draw()
       int r = i / cols, c = i % cols;
       Button(PFX + "b" + (string)i, x0 + c * (bw + gap), top + lh + r * (bh + gap), bw, bh, g_rs[i], g_rs[i] == why);
    }
-   // 自由に書く（ボタンに無い理由）。押すと窓が開き、書いて Ctrl+Enter で直前の入りに付ける
+   // 自由に書く（ボタンに無い理由）。押すと窓が開き、書いて Enter で直前の入りに付ける
    int ey = top + lh + rows * (bh + gap);
    Button(PFX + "lg", x0, ey, w, bh, "自由に書く", false);
-   SetS(PFX + "lg", OBJPROP_TOOLTIP, "ボタンに無い理由を書く窓を開く（Ctrl+Enter で記録。入りが無ければ時刻付きのメモ）");
+   SetS(PFX + "lg", OBJPROP_TOOLTIP, "ボタンに無い理由を書く窓を開く（Enter で記録。入りが無ければ時刻付きのメモ）");
    Redraw();
 }
 
