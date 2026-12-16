@@ -116,7 +116,11 @@ def export_day(day, out_root, offset):
         os.remove(dst)
     src = os.path.join(mt5.terminal_info().data_path, "MQL5", "Files", "tradelog", "entry_reasons.csv")
     if os.path.exists(src) and pos_ids:
-        with open(src, encoding="utf-8-sig", newline="") as f:
+        # MQL5 の FileOpen(FILE_TXT) は FILE_ANSI を付けないと UTF-16（先頭 FF FE）で書くので、先頭で見分ける
+        with open(src, "rb") as f:
+            head = f.read(2)
+        enc = "utf-16" if head in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+        with open(src, encoding=enc, newline="") as f:
             rows = [r for r in csv.reader(f) if r and r[0] != "position_id" and r[0].isdigit() and int(r[0]) in pos_ids]
         with open(dst, "w", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
