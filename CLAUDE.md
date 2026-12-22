@@ -1,7 +1,7 @@
 # tradelog — プロジェクト指針（毎セッション自動読込）
 
 ローカル完結のトレード復習アプリ。構成や機能の一次資料は `README.md` と `docs/`。
-**2026-12-22 から MT5 専用**（本人指示）。最初の画面は `apps/mt5/dashboard`（Windows で常駐、`scripts/mt5.sh dash` で入れ替え、説明は `docs/mt5-review.md`）。
+**2026-12-22 から MT5 専用**（本人指示）。最初の画面は `apps/mt5/dashboard`（Windows で常駐、`scripts/mt5.sh dash` で入れ替え。外から見る Cloudflare 側は `apps/mt5/cloud`、`scripts/mt5.sh cloud` で両方まとめて入れ替え、説明は `docs/mt5-review.md`）。
 SBI・ペーパーの画面とデータはリンクを外して残してあるだけなので、頼まれない限り手を入れない。
 
 - `apps/web`: Next.js 16 (App Router) + Prisma 7 (SQLite) + lightweight-charts v5（Node 22 以上）。
