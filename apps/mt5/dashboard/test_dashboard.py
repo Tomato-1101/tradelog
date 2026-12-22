@@ -17,12 +17,12 @@ from unittest import mock
 
 import dashboard as D
 
-Deal = namedtuple("Deal", "ticket time_msc type entry position_id volume profit commission swap fee symbol")
+Deal = namedtuple("Deal", "ticket time_msc type entry position_id volume price profit commission swap fee symbol")
 T0 = 1797204365597  # 2026-12-14 の取引日の中
 
 
-def deal(ticket, t, type, entry, pos, vol, profit=0.0, commission=0.0, swap=0.0, fee=0.0, symbol="XAUUSDm"):
-    return Deal(ticket, T0 + t * 1000, type, entry, pos, vol, profit, commission, swap, fee, symbol)
+def deal(ticket, t, type, entry, pos, vol, profit=0.0, commission=0.0, swap=0.0, fee=0.0, symbol="XAUUSDm", price=100.0):
+    return Deal(ticket, T0 + int(t * 1000), type, entry, pos, vol, price, profit, commission, swap, fee, symbol)
 
 
 def data_dir():
@@ -34,7 +34,7 @@ def data_dir():
 
 def load(day):
     with open(os.path.join(data_dir(), "mt5", day, "deals.csv"), encoding="utf-8") as f:
-        return [Deal(int(r["ticket"]), int(r["time_msc"]), int(r["type"]), int(r["entry"]), int(r["position_id"]), float(r["volume"]),
+        return [Deal(int(r["ticket"]), int(r["time_msc"]), int(r["type"]), int(r["entry"]), int(r["position_id"]), float(r["volume"]), float(r["price"]),
                      float(r["profit"]), float(r["commission"]), float(r["swap"]), float(r["fee"]), r["symbol"]) for r in csv.DictReader(f)]
 
 
@@ -56,14 +56,50 @@ class Aggregate(unittest.TestCase):
         self.assertEqual(h["trades"][0]["side"], "buy")
 
     def test_drawdown_is_peak_to_trough(self):
-        s = D.summarize([[i, v] for i, v in enumerate([-10, 60, -30, 10, -40, 100, -20])], [])
+        s = D.summarize([[i, v, 0] for i, v in enumerate([-10, 60, -30, 10, -40, 100, -20])], [])
         self.assertEqual((s["dd"], s["dd_range"]), (60, [2, 5]))
-        self.assertEqual(D.summarize([[0, -10], [1, -5]], [])["dd_range"], [0, 2])
-        self.assertIsNone(D.summarize([[0, 10]], [])["dd_range"])
+        self.assertEqual(D.summarize([[0, -10, 0], [1, -5, 0]], [])["dd_range"], [0, 2])
+        self.assertIsNone(D.summarize([[0, 10, 0]], [])["dd_range"])
 
     def test_empty(self):
         a = D.build_history([], T0)["periods"]["all"]
         self.assertEqual((a["curve"], a["win_rate"], a["pf"], a["dd"]), ([], None, None, 0))
+        for k in ("payoff", "even_rate", "avg", "best", "worst", "hold_win", "day_avg", "recovery"):
+            self.assertIsNone(a[k], k)
+
+    def test_statistics(self):
+        # 勝ち 30・10、負け -20・-20・-5、0 円が 1 回。保有は 10 秒ずつ延びる
+        pnl = [30, -20, -20, 0, -5, 10]
+        deals = []
+        for i, v in enumerate(pnl):
+            t = i * 1000
+            deals += [deal(10 * i + 1, t, i % 2, 0, 100 + i, 0.02, price=100), deal(10 * i + 2, t + 10 * (i + 1), 1 - i % 2, 1, 100 + i, 0.01, price=101),
+                      deal(10 * i + 3, t + 10 * (i + 1), 1 - i % 2, 1, 100 + i, 0.01, profit=v + 1, commission=-1, price=103)]
+        h = D.build_history(deals, T0 + 9_000_000)
+        a = h["periods"]["all"]
+        self.assertEqual((a["n"], a["wins"], a["losses"], a["total"], a["pnl"]), (6, 2, 3, -5, -5))
+        self.assertAlmostEqual(a["avg_win"], 20)
+        self.assertAlmostEqual(a["avg_loss"], 15)
+        self.assertAlmostEqual(a["payoff"], 20 / 15)
+        self.assertAlmostEqual(a["even_rate"], 15 / 35)
+        self.assertAlmostEqual(a["pf"], 40 / 45)
+        self.assertAlmostEqual(a["avg"], -5 / 6)
+        self.assertEqual((a["best"], a["worst"], a["win_streak"], a["loss_streak"], a["streak"]), (30, -20, 1, 2, 1))
+        self.assertEqual((a["hold_win"], a["hold_loss"]), (35, (20 + 30 + 50) / 3))
+        self.assertEqual((a["days"], a["days_won"], a["days_lost"], a["day_avg"], a["cost"]), (1, 0, 1, -5, -6))
+        self.assertAlmostEqual(a["recovery"], -5 / a["dd"])
+        self.assertEqual((h["trades"][0]["in"], h["trades"][0]["out"]), (100, 102))
+        self.assertEqual(h["calendar"], {"2026-12-14": [-5, 6]})
+        for k, rows in a["by"].items():  # どの分け方でも、足せば全体になる
+            self.assertEqual((sum(r["n"] for r in rows), round(sum(r["pnl"] for r in rows), 2)), (6, -5), k)
+        self.assertEqual([(r["k"], r["n"]) for r in a["by"]["hold"]], [("30 秒まで", 3), ("30 秒〜1 分", 3)])
+        self.assertEqual([r["k"] for r in a["by"]["side"]], ["buy", "sell"])
+
+    def test_week_excludes_last_week(self):
+        week = 7 * 86400
+        deals = [deal(1, -week, 0, 0, 1, 0.01), deal(2, -week + 5, 1, 1, 1, 0.01, profit=9), deal(3, 0, 0, 0, 2, 0.01), deal(4, 5, 1, 1, 2, 0.01, profit=4)]
+        p = D.build_history(deals, T0 + 10_000)["periods"]
+        self.assertEqual([p[k]["total"] for k in ("today", "week", "all")], [4, 4, 13])
 
     def test_day_and_week_start_at_7_jst(self):
         day = D.trading_day(T0)
@@ -113,7 +149,7 @@ class FakeMt5:
         if self.i >= len(self.steps):
             return None
         login, _, balance = self.steps[self.i]
-        return SimpleNamespace(server="s", login=login, balance=balance, currency="JPY", profit=1.0)
+        return SimpleNamespace(server="s", login=login, balance=balance, equity=balance, currency="JPY", profit=1.0)
 
     def terminal_info(self):
         return SimpleNamespace(connected=True)

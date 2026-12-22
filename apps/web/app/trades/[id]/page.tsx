@@ -67,7 +67,7 @@ export default async function TradePage({ params }: { params: Promise<{ id: stri
 
   return (
     <>
-      <Link className="back" href={buildHref('/', { source: sourceParam(r.source) })}>← 取引一覧</Link>
+      <Link className="back" href={buildHref('/trades', { source: sourceParam(r.source) })}>← 取引一覧</Link>
       <header className="hero">
         <div>
           <h1 className="title" style={{ margin: 0 }}>

@@ -34,9 +34,8 @@ main { max-width: 1280px; margin: 0 auto; padding: 16px; }
 #status { font-size: 12px; color: var(--muted); text-align: right; min-height: 18px; }
 #status.warn { color: var(--warn); }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 12px; }
-.stats { display: grid; grid-template-columns: repeat(6, 1fr); margin: 0 0 12px; }
-.stats div { padding: 12px 16px; border-left: 1px solid var(--border); min-width: 0; }
-.stats div:first-child { border-left: 0; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); margin: 0 0 12px; overflow: hidden; }
+.stats div { padding: 12px 16px; border: 0 solid var(--border); border-width: 1px 0 0 1px; margin: -1px 0 0 -1px; min-width: 0; }
 .stats dt { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .stats dd { margin: 2px 0 0; font-size: 20px; font-weight: 650; white-space: nowrap; }
 .stats small { display: block; height: 18px; font-size: 12px; font-weight: 400; color: var(--muted); }
@@ -60,19 +59,42 @@ tr.new td { animation: flash 2.5s ease-out; }
 #more { display: block; width: 100%; font: inherit; font-size: 13px; color: var(--muted); background: none; border: 0; border-top: 1px solid var(--border); padding: 9px; cursor: pointer; }
 #more:hover { color: var(--fg); }
 [hidden] { display: none !important; }
+.scroll { overflow-x: auto; }
+h2 { font-size: 13px; font-weight: 600; margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.two > * { min-width: 0; }
+.calhead { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); padding-right: 8px; }
+.calhead h2 { border: 0; }
+.calhead button { font: inherit; width: 32px; height: 28px; background: none; border: 0; border-radius: 6px; color: var(--muted); cursor: pointer; }
+.calhead button:hover:not(:disabled) { background: var(--surface-2); color: var(--fg); }
+.calhead button:disabled { opacity: .3; cursor: default; }
+#cal { display: grid; grid-template-columns: repeat(7, 1fr); padding: 8px 12px 12px; gap: 4px; }
+#cal span { font-size: 11px; color: var(--muted); text-align: center; }
+#cal div { height: 52px; border-radius: 6px; padding: 4px 6px; font-size: 11px; line-height: 1.35; color: var(--muted); background: var(--surface-2); overflow: hidden; }
+#cal div.out { background: none; }
+#cal div.gain { background: var(--fill-gain); } #cal div.loss { background: var(--fill-loss); }
+#cal div.today { box-shadow: inset 0 0 0 1px var(--muted); }
+#cal b { display: block; font-size: 12px; white-space: nowrap; }
+#cal .gain b { color: var(--gain); } #cal .loss b { color: var(--loss); }
+.kv { margin: 0; }
+.kv div { display: flex; justify-content: space-between; gap: 12px; padding: 5px 16px; border-bottom: 1px solid var(--border); }
+.kv div:last-child { border-bottom: 0; }
+.kv dt { color: var(--muted); font-size: 13px; }
+.kv dd { margin: 0; font-weight: 600; white-space: nowrap; }
+.by th, .by td { padding: 5px 16px; }
+.by th { border-radius: 0; }
+.by td:first-child { width: 34%; }
 @media (max-width: 860px) {
-  .stats { grid-template-columns: repeat(3, 1fr); }
-  .stats div:nth-child(4) { border-left: 0; }
-  .stats div:nth-child(n+4) { border-top: 1px solid var(--border); }
+  .two { grid-template-columns: 1fr; }
 }
-@media (max-width: 520px) {
+@media (max-width: 620px) {
   main { padding: 10px; }
   .stats { grid-template-columns: repeat(2, 1fr); }
-  .stats div:nth-child(4) { border-left: 1px solid var(--border); }
-  .stats div:nth-child(odd) { border-left: 0; }
-  .stats div:nth-child(n+3) { border-top: 1px solid var(--border); }
   #chart { height: 240px; }
-  th, td { padding: 7px 8px; }
+  th, td, .by th, .by td { padding: 6px 8px; }
+  #cal { padding: 6px; gap: 2px; }
+  #cal div { padding: 3px; }
+  #cal b { font-size: 11px; letter-spacing: -.02em; }
 }
 </style>
 </head>
@@ -88,14 +110,32 @@ tr.new td { animation: flash 2.5s ease-out; }
     <div><dt id="k-total">累計損益</dt><dd id="total">–</dd><small id="n"></small></div>
     <div><dt>今日の損益</dt><dd id="today">–</dd><small>朝 7 時から</small></div>
     <div><dt>含み損益</dt><dd id="floating">–</dd><small id="positions"></small></div>
-    <div><dt>勝率</dt><dd id="win">–</dd><small id="wl"></small></div>
-    <div><dt>PF</dt><dd id="pf">–</dd><small>利益 ÷ 損失</small></div>
     <div><dt>最大の落ち込み</dt><dd id="dd">–</dd><small id="ddr"></small></div>
+    <div><dt>ペイオフレシオ</dt><dd id="payoff">–</dd><small>平均利益 ÷ 平均損失</small></div>
+    <div><dt>勝率</dt><dd id="win">–</dd><small id="wl"></small></div>
+    <div><dt>PF</dt><dd id="pf">–</dd><small>利益の合計 ÷ 損失の合計</small></div>
+    <div><dt>期待値</dt><dd id="avg">–</dd><small>1 回あたりの平均損益</small></div>
   </dl>
   <div class="panel" id="chart"></div>
-  <div class="panel">
+  <div class="two">
+    <section class="panel">
+      <div class="calhead"><h2 id="calname">カレンダー</h2><div><button id="prev" aria-label="前の月">‹</button><button id="next" aria-label="次の月">›</button></div></div>
+      <div id="cal"></div>
+    </section>
+    <section class="panel"><h2>くわしい数字</h2><dl class="kv" id="kv"></dl></section>
+  </div>
+  <div class="two">
+    <div>
+      <section class="panel scroll"><table class="by" id="by-symbol"></table></section>
+      <section class="panel scroll"><table class="by" id="by-side"></table></section>
+      <section class="panel scroll"><table class="by" id="by-weekday"></table></section>
+      <section class="panel scroll"><table class="by" id="by-hold"></table></section>
+    </div>
+    <section class="panel scroll"><table class="by" id="by-hour"></table></section>
+  </div>
+  <div class="panel scroll">
     <table>
-      <thead><tr><th>決済した時刻</th><th>銘柄</th><th>売買</th><th class="num">ロット</th><th class="num">損益</th></tr></thead>
+      <thead><tr><th>決済した時刻</th><th>銘柄</th><th>売買</th><th class="num">ロット</th><th class="num">入った値段</th><th class="num">決済の値段</th><th class="num">保有時間</th><th class="num">損益</th></tr></thead>
       <tbody id="rows"></tbody>
     </table>
     <button id="more" hidden></button>
@@ -214,46 +254,128 @@ function draw() {
 
 const stale = () => Date.now() - liveAt > 6000;
 
-function drawStats() {
-  const p = H && H.periods[period];
-  $('k-total').textContent = period === 'all' ? '累計損益' : `${NAME[period]}の累計`;
-  if (p) {
-    money('total', p.total);
-    money('today', H.periods.today.total);
-    $('n').textContent = `${p.n} 回`;
-    $('win').textContent = p.win_rate == null ? '–' : (p.win_rate * 100).toFixed(1) + '%';
-    $('wl').textContent = p.n ? `${p.wins} 勝 / ${p.n} 回` : '';
-    $('pf').textContent = p.pf == null ? '–' : p.pf.toFixed(2);
-    $('dd').textContent = p.dd ? yen(-p.dd) : '–';
-    $('dd').className = p.dd ? 'loss' : '';
-    if (p.dd_range) {
-      const f = (i) => { const t = p.curve[Math.max(i, 1) - 1][0]; return period === 'today' ? hm(t) : day(t); };
-      const s = f(p.dd_range[0]), e = f(p.dd_range[1]);
-      $('ddr').textContent = s === e ? s : `${s} 〜 ${e}`;
-    } else $('ddr').textContent = '';
-  } else {
-    for (const id of ['total', 'today', 'win', 'pf', 'dd']) { $(id).textContent = '–'; $(id).className = ''; }
-    for (const id of ['n', 'wl', 'ddr']) $(id).textContent = '';
-  }
+const SIDE = { buy: '買い', sell: '売り' };
+const ratio = (v) => (v == null ? '–' : v.toFixed(2));
+const pct = (v) => (v == null ? '–' : (v * 100).toFixed(1) + '%');
+const price = (v) => v.toLocaleString('ja-JP', { maximumFractionDigits: 3 });
+const hold = (sec) => {
+  if (sec == null) return '–';
+  const t = Math.round(sec), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60);
+  return h ? `${h}時間${m}分` : m ? `${m}分${t % 60}秒` : `${t}秒`;
+};
+function node(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text != null) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+function drawLive() {
   // 古い含み損益を今の値のように見せない
   const ok = live && live.state !== 'off' && live.state !== 'offline' && !stale();
   money('floating', ok ? live.floating : null);
   $('positions').textContent = !ok || live.positions == null ? '' : live.positions ? `保有 ${live.positions} 本` : '保有なし';
+  for (const k of ['balance', 'equity']) if ($(k)) $(k).textContent = ok && live[k] != null ? yen(live[k], false) : '–';
+}
+
+function drawStats() {
+  const p = H && H.periods[period];
+  $('k-total').textContent = period === 'all' ? '累計損益' : `${NAME[period]}の累計`;
+  money('total', p ? p.total : null);
+  money('today', H ? H.periods.today.total : null);
+  money('avg', p ? p.avg : null);
+  money('dd', p && p.dd ? -p.dd : null);
+  $('n').textContent = p ? `${p.n} 回` : '';
+  $('win').textContent = pct(p && p.win_rate);
+  $('wl').textContent = p && p.n ? `${p.wins} 勝 / ${p.n} 回` : '';
+  $('pf').textContent = ratio(p && p.pf);
+  $('payoff').textContent = ratio(p && p.payoff);
+  $('ddr').textContent = '';
+  if (p && p.dd_range) {
+    const f = (i) => { const t = p.curve[Math.max(i, 1) - 1][0]; return period === 'today' ? hm(t) : day(t); };
+    const s = f(p.dd_range[0]), e = f(p.dd_range[1]);
+    $('ddr').textContent = s === e ? s : `${s} 〜 ${e}`;
+  }
+
+  const q = p || {}, m = (v) => [v == null ? '–' : yen(v), v == null ? '' : tone(v)], neg = (v) => (v == null ? null : -v);
+  const list = [
+    ['平均利益 / 平均損失', [m(q.avg_win), m(neg(q.avg_loss))]],
+    ['いちばん大きい勝ち / 負け', [m(q.best > 0 ? q.best : null), m(q.worst < 0 ? q.worst : null)]],
+    ['いまのペイオフで損しない勝率', [[q.even_rate == null ? '–' : `${pct(q.even_rate)} 以上`]]],
+    ['最大の連勝 / 連敗', [[p ? `${q.win_streak} 回` : '–'], [p ? `${q.loss_streak} 回` : '–']]],
+    ['いま続いている', [[!q.streak ? '–' : `${Math.abs(q.streak)} ${q.streak > 0 ? '連勝' : '連敗'}`, tone(q.streak || 0)]]],
+    ['平均の保有時間（勝ち / 負け）', [[hold(q.hold_win)], [hold(q.hold_loss)]]],
+    ['勝った日 / 負けた日', [[p ? `${q.days_won} 日` : '–'], [p ? `${q.days_lost} 日` : '–']]],
+    ['1 日の平均損益', [m(q.day_avg)]],
+    ['リカバリーファクター（損益 ÷ 最大の落ち込み）', [[ratio(q.recovery)]]],
+    ['手数料・スワップ', [m(q.cost)]],
+    ['口座残高', [['–', '', 'balance']]],
+    ['有効証拠金（含み損益こみ）', [['–', '', 'equity']]],
+  ];
+  $('kv').replaceChildren(...list.map(([k, vs]) => {
+    const row = node('div'), dd = node('dd');
+    vs.forEach(([text, cls, id], i) => { if (i) dd.append(' / '); const e = node('span', text, cls); if (id) e.id = id; dd.append(e); });
+    row.append(node('dt', k), dd);
+    return row;
+  }));
+  drawLive();
+}
+
+function drawBreakdown() {
+  const by = H && H.periods[period].by;
+  const label = { symbol: '銘柄', side: '売買', weekday: '曜日', hold: '保有時間', hour: '入った時間帯' };
+  for (const k in label) {
+    const head = node('tr');
+    [label[k], '回数', '勝率', 'ペイオフ', '損益'].forEach((h, i) => head.append(node('th', h, i ? 'num' : '')));
+    const body = node('tbody');
+    for (const g of by ? by[k] : []) {
+      const tr = node('tr');
+      tr.append(node('td', SIDE[g.k] || g.k), node('td', g.n, 'num'), node('td', pct(g.win_rate), 'num'), node('td', ratio(g.payoff), 'num'), node('td', yen(g.pnl), `num pnl ${tone(g.pnl)}`));
+      body.append(tr);
+    }
+    if (!body.children.length) { const tr = node('tr'), td = node('td', '–'); td.colSpan = 5; tr.append(td); body.append(tr); }
+    const thead = node('thead'); thead.append(head);
+    $('by-' + k).replaceChildren(thead, body);
+  }
+}
+
+// カレンダーは期間の切り替えに関係なく、その月の全部の日を出す
+let month = null; // 'YYYY-MM'。null は今月
+const shift = (ym, n) => { const [y, m] = ym.split('-').map(Number); return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7); };
+function drawCalendar() {
+  const today = H ? H.day : new Date(Date.now() + 2 * 3600e3).toISOString().slice(0, 10); // 取引日は朝 7 時から
+  const ym = month || today.slice(0, 7), data = H ? H.calendar : {};
+  const [y, m] = ym.split('-').map(Number);
+  const inMonth = Object.keys(data).filter((d) => d.startsWith(ym));
+  const sum = inMonth.reduce((a, d) => a + data[d][0], 0);
+  const name = $('calname');
+  name.replaceChildren(`${y}年${m}月`);
+  if (inMonth.length) name.append('　', node('span', yen(sum), tone(sum)));
+  $('next').disabled = ym >= today.slice(0, 7);
+  $('prev').disabled = !Object.keys(data).some((d) => d < ym);
+  const cells = [...'月火水木金土日'].map((w) => node('span', w));
+  const lead = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7, last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  for (let i = 0; i < 42; i++) { // 月で高さが変わらないよう、いつも 6 週分
+    const d = i - lead + 1;
+    if (d < 1 || d > last) { cells.push(node('div', null, 'out')); continue; }
+    const key = `${ym}-${String(d).padStart(2, '0')}`, v = data[key];
+    const c = node('div', d, [v ? tone(v[0]) : '', key === today ? 'today' : ''].join(' ').trim());
+    if (v) c.append(node('b', yen(v[0]).replace(unit(), '')), `${v[1]} 回`);
+    cells.push(c);
+  }
+  $('cal').replaceChildren(...cells);
 }
 
 function drawRows() {
   if (!H) { $('rows').replaceChildren(); $('more').hidden = true; return; }
   const start = H.periods[period].start;
   const list = H.trades.filter((t) => t.t >= start).reverse();
-  const frag = document.createDocumentFragment();
-  for (const t of list.slice(0, shown)) {
-    const tr = document.createElement('tr');
-    if (fresh.has(t.id)) tr.className = 'new';
-    const td = (s, c) => { const e = document.createElement('td'); e.textContent = s; if (c) e.className = c; tr.appendChild(e); };
-    td(`${md(t.t)} ${hms(t.t)}`); td(t.symbol); td(t.side === 'buy' ? '買い' : '売り'); td(String(t.lot), 'num'); td(yen(t.pnl), `num pnl ${tone(t.pnl)}`);
-    frag.appendChild(tr);
-  }
-  $('rows').replaceChildren(frag);
+  $('rows').replaceChildren(...list.slice(0, shown).map((t) => {
+    const tr = node('tr', null, fresh.has(t.id) ? 'new' : '');
+    tr.append(node('td', `${md(t.t)} ${hms(t.t)}`), node('td', t.symbol), node('td', SIDE[t.side]), node('td', t.lot, 'num'), node('td', price(t.in), 'num'),
+      node('td', price(t.out), 'num'), node('td', hold((t.t - t.open) / 1000), 'num'), node('td', yen(t.pnl), `num pnl ${tone(t.pnl)}`));
+    return tr;
+  }));
   $('more').hidden = list.length <= shown;
   $('more').textContent = `さらに表示（残り ${list.length - shown} 回）`;
 }
@@ -275,7 +397,7 @@ function drawStatus() {
 
 function drawAll() {
   document.querySelectorAll('.periods button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.p === period));
-  drawStats(); draw(); drawRows(); drawStatus();
+  drawStats(); draw(); drawCalendar(); drawBreakdown(); drawRows(); drawStatus();
 }
 
 document.querySelectorAll('.periods button').forEach((b) => b.addEventListener('click', () => {
@@ -283,6 +405,8 @@ document.querySelectorAll('.periods button').forEach((b) => b.addEventListener('
   shown = PAGE; hoverI = null; fresh.clear(); drawAll();
 }));
 $('more').addEventListener('click', () => { shown += PAGE; fresh.clear(); drawRows(); });
+$('prev').addEventListener('click', () => { month = shift(month || H.day.slice(0, 7), -1); drawCalendar(); });
+$('next').addEventListener('click', () => { month = shift(month, 1); if (month >= H.day.slice(0, 7)) month = null; drawCalendar(); });
 let raf = 0;
 new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw); }).observe($('chart'));
 
@@ -303,12 +427,12 @@ function connect() {
     live = JSON.parse(e.data);
     // つなぎ直した時に届く、止まっている間の古い値を「今」と数えない（PC どうしの時計のずれは 30 秒まで許す）
     liveAt = Date.now() - live.at > 30e3 ? live.at : Date.now();
-    drawStats(); drawStatus();
+    drawLive(); drawStatus();
   });
   es.addEventListener('error', () => { if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000); });
 }
 connect();
-setInterval(() => { drawStatus(); if (live && stale()) drawStats(); }, 1000);
+setInterval(() => { drawStatus(); if (live && stale()) drawLive(); }, 1000);
 drawAll();
 </script>
 </body>

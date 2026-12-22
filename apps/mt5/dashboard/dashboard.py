@@ -49,59 +49,146 @@ def day_start_ms(day):
 
 
 def build_trades(deals):
-    """閉じ終わったポジションを 1 回と数える（分けて決済した物も 1 回）。時刻は最後の決済。"""
+    """閉じ終わったポジションを 1 回と数える（分けて決済した物も 1 回）。時刻は最後の決済、値段はロットで重み付けした平均。"""
     pos = {}
     for d in deals:
         if not is_trade(d) or not d.position_id:
             continue
-        p = pos.setdefault(d.position_id, {"id": d.position_id, "symbol": d.symbol, "side": None, "in": 0.0, "out": 0.0, "pnl": 0.0, "t": 0})
+        p = pos.setdefault(d.position_id, {"symbol": d.symbol, "side": None, "in": 0.0, "out": 0.0, "in_v": 0.0, "out_v": 0.0, "pnl": 0.0, "open": None, "t": 0})
         if d.entry == 0:
             if p["side"] is None:
-                p["side"] = "buy" if d.type == 0 else "sell"
+                p["side"], p["open"] = "buy" if d.type == 0 else "sell", d.time_msc
             p["in"] += d.volume
+            p["in_v"] += d.volume * d.price
         else:
             p["out"] += d.volume
+            p["out_v"] += d.volume * d.price
             p["t"] = max(p["t"], d.time_msc)
         p["pnl"] += net(d)
     out = [
-        {"id": p["id"], "t": p["t"], "symbol": p["symbol"], "side": p["side"], "lot": round(p["in"], 4), "pnl": round(p["pnl"], 2)}
-        for p in pos.values()
+        {"id": k, "t": p["t"], "open": p["open"], "symbol": p["symbol"], "side": p["side"], "lot": round(p["in"], 4), "pnl": round(p["pnl"], 2),
+         "in": round(p["in_v"] / p["in"], 5), "out": round(p["out_v"] / p["out"], 5)}
+        for k, p in pos.items()
         if p["in"] > 0 and p["out"] >= p["in"] - 1e-9
     ]
     return sorted(out, key=lambda x: (x["t"], x["id"]))
 
 
+def mean(xs):
+    return sum(xs) / len(xs) if xs else None
+
+
+def results(trades):
+    """取引の束の成績。0 円の取引は回数に入れるが、勝ちにも負けにも数えない。"""
+    wins = [x["pnl"] for x in trades if x["pnl"] > 0]
+    losses = [-x["pnl"] for x in trades if x["pnl"] < 0]
+    return {
+        "n": len(trades),
+        "wins": len(wins),
+        "losses": len(losses),
+        "pnl": round(sum(x["pnl"] for x in trades), 2),
+        "win_rate": len(wins) / len(trades) if trades else None,
+        "avg": mean([x["pnl"] for x in trades]),
+        "avg_win": mean(wins),
+        "avg_loss": mean(losses),
+        "payoff": mean(wins) / mean(losses) if wins and losses else None,
+        "pf": sum(wins) / sum(losses) if losses else None,
+    }
+
+
+def streaks(trades):
+    """最大の連勝・連敗（回数）と、いま続いている連勝（＋）・連敗（−）。0 円で途切れる。"""
+    best = {1: 0, -1: 0}
+    sign = run = 0
+    for x in trades:
+        s = (x["pnl"] > 0) - (x["pnl"] < 0)
+        run = run + 1 if s == sign else 1
+        sign = s
+        if s:
+            best[s] = max(best[s], run)
+    return {"win_streak": best[1], "loss_streak": best[-1], "streak": sign * run}
+
+
+HOLDS = [(30, "30 秒まで"), (60, "30 秒〜1 分"), (180, "1〜3 分"), (600, "3〜10 分"), (float("inf"), "10 分より長い")]
+
+
+def hold_sec(x):
+    return (x["t"] - x["open"]) / 1000
+
+
+def breakdown(trades):
+    """銘柄・売買・曜日・保有時間・入った時間帯ごとの成績。"""
+    def group(key, order=None):
+        g = {}
+        for x in trades:
+            g.setdefault(key(x), []).append(x)
+        rows = [{"k": k, **results(v)} for k, v in g.items()]
+        rows.sort(key=(lambda r: order(r["k"])) if order else (lambda r: -r["n"]))
+        return rows
+
+    hour = lambda x: dt.datetime.fromtimestamp(x["open"] / 1000, JST).hour
+    held = lambda x: next(i for i, (sec, _) in enumerate(HOLDS) if hold_sec(x) <= sec)
+    same = lambda k: k
+    return {
+        "symbol": group(lambda x: x["symbol"]),
+        "side": group(lambda x: x["side"], same),
+        "weekday": [{**r, "k": "月火水木金土日"[r["k"]]} for r in group(lambda x: trading_day(x["t"]).weekday(), same)],
+        "hold": [{**r, "k": HOLDS[r["k"]][1]} for r in group(held, same)],
+        "hour": [{**r, "k": f"{r['k']} 時台"} for r in group(hour, lambda h: (h - DAY_START_HOUR_JST) % 24)],
+    }
+
+
 def summarize(points, trades):
-    """points = [[時刻, 損益], ...]。累計の線・勝率・PF・最大の落ち込み（山から谷まで）を出す。"""
+    """points = [[時刻, 損益, そのうち手数料など], ...]。累計の線と、期間の成績を出す。
+
+    累計・最大の落ち込み・日ごとの損益は約定（実現した損益）から、勝率などの「1 回ごと」の数字は閉じ終わった取引から出す。"""
     curve, total = [], 0.0
     peak, peak_i, dd, dd_from, dd_to = 0.0, 0, 0.0, None, None
-    for i, (t, v) in enumerate(points, start=1):  # 0 番は「始まりの 0 円」
+    days = {}
+    for i, (t, v, _) in enumerate(points, start=1):  # 0 番は「始まりの 0 円」
         total += v
         curve.append([t, round(total, 2), round(v, 2)])
+        days[trading_day(t)] = days.get(trading_day(t), 0.0) + v
         if total > peak:
             peak, peak_i = total, i
         elif peak - total > dd + 1e-9:
             dd, dd_from, dd_to = peak - total, peak_i, i
-    wins = [x["pnl"] for x in trades if x["pnl"] > 0]
-    loss = -sum(x["pnl"] for x in trades if x["pnl"] < 0)
+    pnls = [x["pnl"] for x in trades]
+    r = results(trades)
     return {
         "curve": curve,
         "total": round(total, 2),
-        "n": len(trades),
-        "wins": len(wins),
-        "win_rate": len(wins) / len(trades) if trades else None,
-        "pf": sum(wins) / loss if loss > 0 else None,
+        **r,
+        **streaks(trades),
+        # いまのペイオフレシオで損益がちょうど 0 になる勝率（0 円の取引は除いて考える）
+        "even_rate": 1 / (1 + r["payoff"]) if r["payoff"] else None,
+        "best": max(pnls, default=None),
+        "worst": min(pnls, default=None),
+        "hold_win": mean([hold_sec(x) for x in trades if x["pnl"] > 0]),
+        "hold_loss": mean([hold_sec(x) for x in trades if x["pnl"] < 0]),
+        "days": len(days),
+        "days_won": sum(round(v, 2) > 0 for v in days.values()),
+        "days_lost": sum(round(v, 2) < 0 for v in days.values()),
+        "day_avg": mean(list(days.values())),
+        "cost": round(sum(c for _, _, c in points), 2),
         "dd": round(dd, 2),
         "dd_range": [dd_from, dd_to] if dd_to is not None else None,
+        "recovery": total / dd if dd > 0 else None,
+        "by": breakdown(trades),
     }
 
 
 def build_history(deals, now_ms, balance=None, currency="JPY"):
     deals = sorted(deals, key=lambda d: (d.time_msc, d.ticket))
-    points = [[d.time_msc, net(d)] for d in deals if is_trade(d) and (d.entry != 0 or net(d) != 0)]
+    points = [[d.time_msc, net(d), net(d) - d.profit] for d in deals if is_trade(d) and (d.entry != 0 or net(d) != 0)]
     trades = build_trades(deals)
     today = trading_day(now_ms)
     starts = {"today": day_start_ms(today), "week": day_start_ms(today - dt.timedelta(days=today.weekday())), "all": 0}
+    calendar = {}
+    for t, v, _ in points:
+        calendar.setdefault(trading_day(t).isoformat(), [0.0, 0])[0] += v
+    for x in trades:
+        calendar[trading_day(x["t"]).isoformat()][1] += 1
     return {
         "day": today.isoformat(),
         "currency": currency,
@@ -109,6 +196,7 @@ def build_history(deals, now_ms, balance=None, currency="JPY"):
             k: {"start": s, **summarize([p for p in points if p[0] >= s], [x for x in trades if x["t"] >= s])}
             for k, s in starts.items()
         },
+        "calendar": {k: [round(v, 2), n] for k, (v, n) in calendar.items()},  # 取引日 → [損益, 回数]
         "trades": trades,
         # 残高 − 全部の約定（入出金を含む。残高に入らない信用・ボーナスは除く）の合計。0 でなければ履歴がまだ揃っていない
         "gap": None if balance is None else round(balance - sum(net(d) for d in deals if d.type not in (3, 6)), 2),
@@ -245,7 +333,7 @@ class Reader(threading.Thread):
                         self.hub.put("history", h)
                         self.account = who
             state = "offline" if not term.connected else "bad" if bad else "ok" if self.account == who else "sync"
-            self.live(state, floating=round(acc.profit, 2), positions=mt5.positions_total())
+            self.live(state, floating=round(acc.profit, 2), balance=round(acc.balance, 2), equity=round(acc.equity, 2), positions=mt5.positions_total())
             took = time.monotonic() - t0
             if took > 1:
                 log.info("MT5 の返事が遅い: %.1f 秒", took)

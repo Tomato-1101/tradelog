@@ -63,19 +63,10 @@ h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 28px 0 10px
 .back { display: inline-block; margin-bottom: 12px; color: var(--muted); text-decoration: none; font-size: 13px; }
 .back:hover { color: var(--fg); }
 
-/* --- 上部ナビ --- */
-.top { position: sticky; top: 0; z-index: 20; display: flex; gap: 4px; align-items: center; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 88%, transparent); backdrop-filter: saturate(1.4) blur(10px); }
-.top a { text-decoration: none; padding: 5px 10px; border-radius: var(--r-sm); color: var(--muted); font-weight: 500; }
-.top a:hover { color: var(--fg); background: var(--surface-2); }
-.top a[aria-current='page'] { color: var(--fg); background: var(--surface-2); }
-.top .brand { font-weight: 700; margin-right: 12px; color: var(--fg); letter-spacing: -0.01em; display: inline-flex; align-items: center; gap: 7px; }
-.top .brand::before { content: ''; width: 10px; height: 10px; border-radius: 3px; background: linear-gradient(135deg, var(--up), var(--gold)); }
-.daily-alert { padding: 6px 16px; border-bottom: 1px solid var(--border); background: var(--warn-soft); color: var(--warn); font-size: 12px; line-height: 1.6; }
-.daily-alert code { font-family: var(--mono); font-size: 11px; color: var(--fg); overflow-wrap: anywhere; }
 main { padding: 20px 16px 48px; max-width: 1280px; margin: 0 auto; }
 
-/* MT5 のダッシュボード（余白は中の画面が持つので main の分を打ち消す） */
-.mt5-frame { display: block; width: calc(100% + 32px); height: calc(100dvh - 48px); margin: -20px -16px -48px; border: 0; }
+/* MT5 のダッシュボード（画面いっぱい。余白は中の画面が持つ） */
+.mt5-frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
 
 /* --- 切り替え（タブ・期間） --- */
 .bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 10px; }
@@ -247,9 +238,6 @@ dialog img { max-width: 92vw; max-height: 86vh; display: block; }
 
 @media (max-width: 640px) {
   main { padding: 14px 12px 40px; }
-  .top { padding: 0 8px; gap: 0; }
-  .top .brand { margin-right: 4px; }
-  .daily-alert { padding: 6px 12px; }
   .hero { align-items: flex-start; }
   .hero .result { text-align: left; }
   .hero .result .big { font-size: 28px; }
