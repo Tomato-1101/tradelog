@@ -53,6 +53,11 @@
 - 出す数字: 累計・今日・含み・最大の落ち込み・ペイオフレシオ（平均利益÷平均損失）・勝率・PF（利益の合計÷損失の合計）・期待値（1 回の平均）。くわしい数字に、損益が 0 になる勝率（1÷(1+ペイオフ)。0 円の取引を除いた実際の勝率と並べる）・連勝連敗・保有時間・勝った日と負けた日・1 日の平均・リカバリーファクター・手数料・残高・有効証拠金。ほかに損益カレンダー、銘柄／売買／曜日／保有時間／入った時間帯ごとの表。
 - 数え方: 損益はブローカーの数字（損益＋手数料＋スワップ＋fee）の足し算。取引日は日本時間 7:00 から。1 回＝閉じ終わったポジション。累計・落ち込み・カレンダーは約定ごと、回数・勝率・ペイオフ・内訳は閉じ終わった取引ごと（途中まで決済した分は、閉じ終わるまで前者にだけ入る）。連勝・連敗は決済した約定番号の順。復習・TodayStats は**建てた**時刻、ダッシュボードは**決済した**時刻で日を分けるので、7:00 をまたいで持った分だけ違う。
 - グラフ: 横は取引の順に等間隔。赤い塗りは最大の落ち込み（山から谷まで）の区間。
+- どこからでも見る（`apps/mt5/cloud/`、Cloudflare）: Windows の `cloud.py` が、手元の画面と同じ中身を Cloudflare の中継へ送り、中継が開いている画面へ配る。住所は `cat ~/.config/tradelog/mt5-cloud-name` の名前の workers.dev（リポジトリは公開なので、住所を書かない）
+  - ログインは無い（本人が選んだ）。住所を知る人は誰でも損益・残高・取引の一覧を見られる。検索には載せない。書き込めるのは、合言葉（Windows の `tradelog\mt5\cloud.json`）を持つ Windows だけ。中継にあるのはハッシュだけ
+  - Windows が消えていても、最後に届いた成績は見られる（「PC 未接続（最後の成績）」と出る）。含み損益などの「いまの値」は中継に残さず、見ている人がいる間だけ送る
+  - 直した後の配備: `scripts/mt5.sh cloud`（中継と画面）。`cloud.py`・`dashboard.py` を直した時は `scripts/mt5.sh dash` も
+  - 住所を変える（人に知られた時）: 名前のファイルを消して `scripts/mt5.sh cloud`、古い方は `wrangler delete --name <古い名前>`。外に出すのをやめる: Windows の `cloud.json` を消して `scripts/mt5.sh dash`、続けて `wrangler delete`
 - 直した後の入れ替え: `python3 -m unittest discover apps/mt5/dashboard` → `scripts/mt5.sh dash`（新しい版が動き出さなければ、自動で前の版に戻る）。記録は Windows の `%USERPROFILE%\tradelog\mt5\dashboard\dashboard.log`。
 
 ## 自作の部品（`apps/mt5/indicators/`。`scripts/mt5.sh ind [名前…]` で Windows の `MQL5\Indicators\tradelog\` に置いてコンパイル）

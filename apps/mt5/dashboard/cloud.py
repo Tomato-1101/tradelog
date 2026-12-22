@@ -22,7 +22,7 @@ log = logging.getLogger("dashboard")
 PING_SEC = 25
 DEAD_SEC = 60  # この秒数、相手から何も届かなければつなぎ直す
 IO_SEC = 15
-MAX_WAIT = 300
+MAX_WAIT = 60
 
 
 def load_config(path):

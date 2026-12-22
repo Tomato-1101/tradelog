@@ -13,6 +13,7 @@ const HEADERS = {
   'Content-Security-Policy': "frame-ancestors 'none'",
 };
 const MAX_VIEWERS = 30;
+const GONE_MS = 90_000; // 画面は 10 秒ごとに ping を送る。この間 1 度も無ければ、圏外などで消えた画面とみなす
 const CHUNK = 500_000; // 1 行に入る大きさは 2MB まで。履歴が育っても入るよう、文字数で分けて置く
 
 async function sha256(text) {
@@ -43,11 +44,20 @@ export class Feed extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    this.sql.exec('CREATE TABLE IF NOT EXISTS history (i INTEGER PRIMARY KEY, body TEXT NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS history (i INTEGER PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL)');
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')); // 休んだまま返事をする
   }
 
   open(tag, except) {
     return this.ctx.getWebSockets(tag).filter((ws) => ws !== except && ws.readyState === WebSocket.OPEN);
+  }
+
+  // 切れたと知らされないまま消えた画面を閉じる。閉じたら true
+  sweep() {
+    const old = Date.now() - GONE_MS;
+    const gone = this.open('view').filter((ws) => Math.max(ws.deserializeAttachment(), this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0) < old);
+    for (const ws of gone) ws.close(4001, 'gone');
+    return gone.length > 0;
   }
 
   send(ws, text) {
@@ -61,13 +71,15 @@ export class Feed extends DurableObject {
 
   fetch(request) {
     const pushing = new URL(request.url).pathname === '/push';
+    this.sweep();
     if (!pushing && this.open('view').length >= MAX_VIEWERS) return new Response('busy', { status: 503 });
     const [client, server] = Object.values(new WebSocketPair());
     if (pushing) for (const ws of this.open('push')) ws.close(4000, 'replaced');
     this.ctx.acceptWebSocket(server, [pushing ? 'push' : 'view']); // 用の無い間は休める受け方（無料枠を減らさない）
     if (!pushing) {
-      const body = this.sql.exec('SELECT body FROM history ORDER BY i').toArray().map((r) => r.body).join('');
-      if (body) this.send(server, `history\n${body}`);
+      server.serializeAttachment(Date.now());
+      const rows = this.sql.exec('SELECT at, body FROM history ORDER BY i').toArray();
+      if (rows.length) this.send(server, `history ${rows[0].at}\n${rows.map((r) => r.body).join('')}`);
     }
     this.tellWatch();
     return new Response(null, { status: 101, webSocket: client });
@@ -76,12 +88,14 @@ export class Feed extends DurableObject {
   webSocketMessage(ws, message) {
     if (typeof message !== 'string' || !this.ctx.getTags(ws).includes('push')) return;
     if (message.startsWith('history\n')) {
-      const body = message.slice(8);
+      const body = message.slice(8), at = Date.now();
       this.ctx.storage.transactionSync(() => {
         this.sql.exec('DELETE FROM history');
-        for (let i = 0; i * CHUNK < body.length; i++) this.sql.exec('INSERT INTO history (i, body) VALUES (?, ?)', i, body.slice(i * CHUNK, (i + 1) * CHUNK));
+        for (let i = 0; i * CHUNK < body.length; i++) this.sql.exec('INSERT INTO history (i, at, body) VALUES (?, ?, ?)', i, at, body.slice(i * CHUNK, (i + 1) * CHUNK));
       });
+      message = `history ${at}\n${body}`;
     } else if (!message.startsWith('live\n')) return;
+    if (this.sweep()) this.tellWatch();
     for (const v of this.open('view')) this.send(v, message);
   }
 

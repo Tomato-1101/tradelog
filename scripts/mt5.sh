@@ -143,14 +143,20 @@ case "${1:-}" in
     out="$(cd "$ROOT/apps/mt5/cloud" && wrangler deploy --name "$name" --var "PUSH_HASH:$hash" 2>&1)" || { printf '%s\n' "$out"; log "配備できなかった"; exit 1; }
     url="$(printf '%s\n' "$out" | grep -oE "https://$name\.[a-z0-9-]+\.workers\.dev" | head -1)"
     [ -n "$url" ] || { printf '%s\n' "$out"; log "配備した住所が分からない"; exit 1; }
-    saved="$(win_ps "$conf
-      if (\$c.url -eq '$url') { 'SAME' } else { \$c.url = '$url'; & \$save; 'SAVED' }" | tail -1)"
+    [ "$(win_ps "$conf
+      if (\$c.url -ne '$url') { \$c.url = '$url'; & \$save }; 'SAVED'" | tail -1)" = SAVED ] || { log "住所を Windows に書けなかった"; exit 1; }
     log "配備した: $url"
-    case "$saved" in
-      SAME) ;;
-      SAVED) log "Windows の常駐を入れ替えて、送り始める"; exec "$0" dash ;;
-      *) log "住所を Windows に書けなかった"; exit 1 ;;
-    esac
+    # 画面は中継と Windows の両方に入っているので、毎回どちらも入れ替える（前に途中で失敗していても、回し直せば直る）
+    "$0" dash || exit 1
+    sent="$(win_ps "\$f = Join-Path \$env:USERPROFILE '$REMOTE_DIR\\dashboard\\dashboard.log'.Replace('/', '\\')
+      for (\$i = 0; \$i -lt 20; \$i++) {
+        \$last = Get-Content \$f -Encoding UTF8 | Select-String -Pattern ' 起動 http', ' 外の画面への送信' | Select-Object -Last 1
+        if (\$last -match '送信を始めた') { 'SENDING'; break }
+        Start-Sleep 1
+      }
+      [string]\$last" | tail -2)"
+    printf '%s\n' "$sent" | grep -qx SENDING || { log "配備はできたが、Windows から送れていない: $sent"; exit 1; }
+    log "Windows から送っている: $url"
     ;;
   ind)
     IND_REMOTE="AppData/Roaming/MetaQuotes/Terminal/53785E099C927DB68A545C249CDBCE06/MQL5/Indicators/tradelog"
