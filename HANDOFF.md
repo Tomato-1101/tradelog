@@ -7,14 +7,14 @@
 - 旧版は `v0-legacy` タグ（07dccca）。古い UI・デザイン・サイドカーは流用しない。純粋ロジックだけ移植＋テスト強化。
 - 損益計算を触るときは実 CSV の正解値との照合テストを先に作る（CLAUDE.md）。
 - 計画書: `~/.claude/plans/sunny-singing-gray.md`。イベント契約: `docs/paper-events.md`。
-- 2026-12-22 本人指示: tradelog は MT5 だけにする（「MT5だけに、SBIと関係しないでいい」）。最初の画面は MT5 のダッシュボードで、SBI・ペーパーの画面へのリンクは出さない。旧画面（`/trades`・`/stats`・`/review`）・データ・自動処理は消さずに残してある（止める・消すは本人に聞いてから）。
+- 2026-12-22 本人指示: tradelog は MT5 だけにする（「MT5だけに、SBIと関係しないでいい」）。最初の画面は MT5 のダッシュボードで、SBI・ペーパーの画面へのリンクは出さない。旧画面（`/trades`・`/stats`・`/review`）とデータは消さずに残してある（消すのは本人に聞いてから）。SBI の自動処理は止めた（同日の指示）。
 - MT5 スキャルピングの復習は頼まれた時に出す。本人の手法・チャート・復習に必ず入れる項目は `docs/mt5-review.md`（2026-12-15 本人談）。MT5 の書き出しは読み取りだけで、注文・決済をしない。Windows の QuickTrade / PositionPanel / ScalpPanel は触らない。
 - MT5 の警告（TodayStats の黄・赤の線）は仮置きで、データが増えるたびに見直して変える（2026-12-15 本人談）。復習の手順 5（`docs/mt5-review.md`）で毎回、見直し用の表を見て案を出す。
 
 ## MT5 損益のダッシュボード（12-22 更新）
 - 目的: MT5 の取引履歴を自動で読み、累計損益のグラフ・数字・取引の一覧をリアルタイムで見る（本人の見本＝緑の線、最大の落ち込みの区間だけ赤い塗り）。
 - 現状: Windows に常駐済み（タスク `tradelog-mt5-dashboard`、`http://127.0.0.1:8770`、デスクトップの「MT5 Dashboard」）。Mac は tradelog の最初の画面（`http://127.0.0.1:3000`。SSH の転送を自動で張る）。12-22 にペイオフレシオ・期待値・くわしい数字・損益カレンダー・銘柄／売買／曜日／保有時間／時間帯ごとの表を足した。全 8 日の件数・損益が書き出しと一致し、口座残高との差は 0。仕組み・数え方・入れ替え方は `docs/mt5-review.md`。
-- SBI 側の自動処理は動いたまま（launchd の `com.tomato.tradelog.daily`・`pullwin`、Claude の予約タスク `tradelog-daily-review`）。止めるかは本人の返事待ち。
+- SBI 側の自動処理 3 つは 12-22 に本人の指示で止めた（launchd の `com.tomato.tradelog.daily`・`pullwin` は登録を外し、Claude の予約タスク `tradelog-daily-review` は一時停止）。戻す時は `DAILY=1 scripts/launchd/install.sh`・`scripts/launchd/install-pullwin.sh`・予約タスクをオン。本人が言うまで戻さない。
 - 次: 本人が次に取引した時に、決済が 1〜2 秒で画面に出るかを確かめる（保存データを流す試験では出た。本物の決済ではまだ）。MT5 を閉じて開き直した時の動きも実機ではまだ（テストだけ）。
 
 ## MT5 スキャルピングの復習（12-17 02:30 更新）

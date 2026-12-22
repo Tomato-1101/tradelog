@@ -64,7 +64,7 @@ cd apps/web && npm run import:sbi -- ../../data/raw/sbi/*.csv   # 本番の約�
   起動のたびに、ソースが前回のビルドより新しければ `next build` してから起動する。コードを変えた後は
   `launchctl kickstart -k gui/$(id -u)/com.tomato.tradelog.web` で再起動すると作り直される。ビルドに失敗したら前回のビルドのまま起動する（web.log に出る）。
 - web・daily とも起動前に未適用の migration を調べ、あれば `scripts/backup-db.sh` → `prisma migrate deploy` してから進む（失敗したら止まり、ログに復旧手順を出す）。
-- daily（`com.tomato.tradelog.daily`）: 平日 15:45 に `npm run daily` と同じ処理を実行する。スリープ中に過ぎた分は復帰時に 1 回実行される。
+- daily（`com.tomato.tradelog.daily`。2026-12-22 から既定では入れない。入れるなら `DAILY=1 scripts/launchd/install.sh`）: 平日 15:45 に `npm run daily` と同じ処理を実行する。スリープ中に過ぎた分は復帰時に 1 回実行される。
   祝日は足が無いだけでそのまま動く。AI の呼び出し（分析）はしない（`data/ai/` への書き出しまで）。
   今すぐ 1 回回す: `launchctl kickstart gui/$(id -u)/com.tomato.tradelog.daily`
   結果は `data/daily-status.json` に残り、失敗・一部失敗（足の取得失敗など）・2 営業日以上未実行のときだけ画面の上部に警告が出る。

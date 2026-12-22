@@ -35,7 +35,7 @@ SBI・ペーパーの画面とデータはリンクを外して残してある�
 - DB を壊しうる変更の前に `scripts/backup-db.sh`
 - Node を上げたら `cd apps/web && npm rebuild better-sqlite3`（2026-10 に Node 26 へ上がって ABI 不一致で DB が開けなくなった。テストは DB を使わないので通ってしまう）
 
-## 日々の運用（引け後）
+## 日々の運用（引け後。SBI・ペーパー用。自動実行は 2026-12-22 に止めたので、頼まれた時だけ手で回す）
 
 - `cd apps/web && npm run daily`: `data/paper/events.jsonl` 取り込み → Yahoo の 1 分足/日足を取得して DB に保存 →
   ペーパー約定の価格確定 → Round 再計算（MAE/MFE 付き）→ `data/ai/` へ書き出し。何度回しても同じ結果（冪等）
