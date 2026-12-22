@@ -4,6 +4,7 @@
 #   scripts/mt5.sh export [日付...]   書き出して取ってくる（日付は取引日 YYYY-MM-DD。省略時は今の取引日）
 #   scripts/mt5.sh ind                apps/mt5/indicators/*.mq5 を Windows の MQL5\Indicators\tradelog に置いてコンパイルする
 #   scripts/mt5.sh scan [日数]        前 N 日（既定 90）の取引日ごとの建てた回数だけを出す（何も書き出さない）
+#   scripts/mt5.sh dash               損益のダッシュボード（apps/mt5/dashboard）を Windows に置いて常駐させる（直した後もこれで入れ替え）
 # 取引日は日本時間 07:00 から翌 07:00（金の毎日の休場が 07:00 前後なので、夜中の取引は前の日に入る）。
 # 書き出しは注文・決済を一切しない。Windows に要るのは Python と MetaQuotes 公式の MetaTrader5 部品（pip --user で入れた）。
 # SSH の中からは動いている MT5 に届かないので、利用者の画面の中で動くタスク（LogonType Interactive）を起こして動かす。
@@ -13,6 +14,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 . "$HERE/win-lib.sh"
 
 TASK="tradelog-mt5-export"
+DASH_TASK="tradelog-mt5-dashboard"
 REMOTE_DIR="tradelog/mt5"            # %USERPROFILE% からの相対
 REMOTE_OUT="tradelog/data/mt5"
 PYW='C:\Users\Tomato\AppData\Local\Programs\Python\Python312\pythonw.exe'
@@ -45,6 +47,36 @@ case "${1:-}" in
       \$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
       Register-ScheduledTask -TaskName '$TASK' -Description 'tradelog: MT5 の約定・足・ティックを復習用に書き出す（注文はしない）' -Action \$a -Principal \$p -Settings \$s -Force | Out-Null
       Get-ScheduledTask -TaskName '$TASK' | Select-Object TaskName, State | Format-List | Out-String"
+    ;;
+  dash)
+    # 履歴を読み続けて http://127.0.0.1:8770 に出す（読み取りだけ）。ログオン時に始まり、落ちていれば 1 分以内に起こし直す
+    win_ps "New-Item -ItemType Directory -Force (Join-Path \$env:USERPROFILE '$REMOTE_DIR\\dashboard'.Replace('/', '\\')) | Out-Null" >/dev/null
+    for f in dashboard.py dashboard.html; do
+      win_put "$ROOT/apps/mt5/dashboard/$f" "$REMOTE_DIR/dashboard/$f" || { log "送れなかった: $f"; exit 1; }
+    done
+    out="$(win_ps "
+      \$ErrorActionPreference = 'Stop'
+      \$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+      \$py = Join-Path \$env:USERPROFILE '$REMOTE_DIR\\dashboard\\dashboard.py'.Replace('/', '\\')
+      \$up = { try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 http://127.0.0.1:8770/healthz).Content -eq 'mt5-dashboard' } catch { \$false } }
+      if (Get-ScheduledTask -TaskName '$DASH_TASK' -ErrorAction SilentlyContinue) {
+        Disable-ScheduledTask -TaskName '$DASH_TASK' | Out-Null; Stop-ScheduledTask -TaskName '$DASH_TASK'
+        for (\$i = 0; \$i -lt 10 -and (& \$up); \$i++) { Start-Sleep 1 }
+      }
+      if (& \$up) { throw '前のダッシュボードが止まらない' }
+      \$a = New-ScheduledTaskAction -Execute '$PYW' -Argument ('\"' + \$py + '\"') -WorkingDirectory (Split-Path \$py)
+      \$p = New-ScheduledTaskPrincipal -UserId \$user -LogonType Interactive -RunLevel Limited
+      \$t = @((New-ScheduledTaskTrigger -AtLogOn -User \$user), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)))
+      \$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+      Register-ScheduledTask -TaskName '$DASH_TASK' -Description 'tradelog: MT5 の損益のダッシュボード（読み取りだけ・注文はしない）' -Action \$a -Principal \$p -Trigger \$t -Settings \$s -Force | Out-Null
+      Set-Content -Encoding ASCII -Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'MT5 Dashboard.url') -Value \"[InternetShortcut]\`r\`nURL=http://127.0.0.1:8770/\"
+      Start-ScheduledTask -TaskName '$DASH_TASK'
+      for (\$i = 0; \$i -lt 15 -and -not (& \$up); \$i++) { Start-Sleep 1 }
+      Start-Sleep 8
+      Get-Content (Join-Path (Split-Path \$py) 'dashboard.log') -Tail 5 -Encoding UTF8
+      if (& \$up) { 'DASH_OK' }")"
+    printf '%s\n' "$out"
+    printf '%s\n' "$out" | grep -qx DASH_OK || { log "ダッシュボードが起動していない"; exit 1; }
     ;;
   ind)
     IND_REMOTE="AppData/Roaming/MetaQuotes/Terminal/53785E099C927DB68A545C249CDBCE06/MQL5/Indicators/tradelog"

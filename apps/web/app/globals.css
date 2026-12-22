@@ -74,6 +74,9 @@ h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 28px 0 10px
 .daily-alert code { font-family: var(--mono); font-size: 11px; color: var(--fg); overflow-wrap: anywhere; }
 main { padding: 20px 16px 48px; max-width: 1280px; margin: 0 auto; }
 
+/* MT5 のダッシュボード（余白は中の画面が持つので main の分を打ち消す） */
+.mt5-frame { display: block; width: calc(100% + 32px); height: calc(100dvh - 48px); margin: -20px -16px -48px; border: 0; }
+
 /* --- 切り替え（タブ・期間） --- */
 .bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 10px; }
 .tabs, .presets { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); }

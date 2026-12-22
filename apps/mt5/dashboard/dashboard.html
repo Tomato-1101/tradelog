@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MT5 損益</title>
+<style>
+/* 余白・角丸・面の色は tradelog（apps/web/app/globals.css）と同じ。損益の色だけ、見本のグラフに合わせて 利益=緑・損失=赤 */
+:root {
+  color-scheme: light dark;
+  --bg: #f3f4f6; --surface: #ffffff; --surface-2: #f6f7f9; --fg: #111418; --muted: #667085; --border: #e4e7ec; --grid: #eff1f4; --zero: #c5cad3;
+  --gain: #1b7f3b; --loss: #c62f35; --line: #43a552; --warn: #b45309;
+  --fill-gain: rgba(67, 165, 82, .13); --fill-loss: rgba(214, 84, 70, .17); --flash: rgba(102, 112, 133, .2);
+  --font: -apple-system, BlinkMacSystemFont, 'Yu Gothic UI', 'Meiryo UI', 'Hiragino Sans', sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0e13; --surface: #12161d; --surface-2: #181d26; --fg: #e8ebf0; --muted: #aab4c3; --border: #232a35; --grid: #1a1f28; --zero: #3b4452;
+    --gain: #5fcb7b; --loss: #ff7a7a; --line: #56bf6c; --warn: #f5a524;
+    --fill-gain: rgba(86, 191, 108, .15); --fill-loss: rgba(255, 110, 100, .19); --flash: rgba(170, 180, 195, .22);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
+main { max-width: 1280px; margin: 0 auto; padding: 16px; }
+.gain { color: var(--gain); } .loss { color: var(--loss); }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.periods { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--surface); }
+.periods button { font: inherit; font-size: 13px; color: var(--muted); background: none; border: 0; border-right: 1px solid var(--border); padding: 5px 16px; cursor: pointer; }
+.periods button:last-child { border-right: 0; }
+.periods button:hover { color: var(--fg); }
+.periods button[aria-pressed=true] { background: var(--surface-2); color: var(--fg); font-weight: 600; }
+.periods button:focus-visible { outline: 2px solid var(--line); outline-offset: -2px; }
+#status { font-size: 12px; color: var(--muted); text-align: right; min-height: 18px; }
+#status.warn { color: var(--warn); }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 12px; }
+.stats { display: grid; grid-template-columns: repeat(6, 1fr); margin: 0 0 12px; }
+.stats div { padding: 12px 16px; border-left: 1px solid var(--border); min-width: 0; }
+.stats div:first-child { border-left: 0; }
+.stats dt { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.stats dd { margin: 2px 0 0; font-size: 20px; font-weight: 650; white-space: nowrap; }
+.stats small { display: block; height: 18px; font-size: 12px; font-weight: 400; color: var(--muted); }
+#chart { position: relative; height: 320px; padding: 8px 0; }
+#chart svg { display: block; width: 100%; height: 100%; }
+#chart text { font-size: 11px; fill: var(--muted); font-family: var(--font); }
+.none { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
+#tip { position: absolute; top: 12px; pointer-events: none; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 12px; line-height: 1.5; white-space: nowrap; box-shadow: 0 4px 14px rgba(16, 24, 40, .12); }
+#tip b { display: block; font-size: 14px; }
+#tip span { color: var(--muted); }
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: 7px 16px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th { font-size: 12px; font-weight: 500; color: var(--muted); background: var(--surface-2); }
+th:first-child { border-top-left-radius: 10px; } th:last-child { border-top-right-radius: 10px; }
+tbody tr:last-child td { border-bottom: 0; }
+.num { text-align: right; }
+td.pnl { font-weight: 600; }
+tr.new td { animation: flash 2.5s ease-out; }
+@keyframes flash { from { background: var(--flash); } }
+@media (prefers-reduced-motion: reduce) { tr.new td { animation: none; } }
+#more { display: block; width: 100%; font: inherit; font-size: 13px; color: var(--muted); background: none; border: 0; border-top: 1px solid var(--border); padding: 9px; cursor: pointer; }
+#more:hover { color: var(--fg); }
+[hidden] { display: none !important; }
+@media (max-width: 860px) {
+  .stats { grid-template-columns: repeat(3, 1fr); }
+  .stats div:nth-child(4) { border-left: 0; }
+  .stats div:nth-child(n+4) { border-top: 1px solid var(--border); }
+}
+@media (max-width: 520px) {
+  main { padding: 10px; }
+  .stats { grid-template-columns: repeat(2, 1fr); }
+  .stats div:nth-child(4) { border-left: 1px solid var(--border); }
+  .stats div:nth-child(odd) { border-left: 0; }
+  .stats div:nth-child(n+3) { border-top: 1px solid var(--border); }
+  #chart { height: 240px; }
+  th, td { padding: 7px 8px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <div class="periods" role="group" aria-label="期間">
+      <button data-p="today">今日</button><button data-p="week">今週</button><button data-p="all">全部</button>
+    </div>
+    <div id="status" role="status">MT5 につないでいます</div>
+  </div>
+  <dl class="panel stats">
+    <div><dt id="k-total">累計損益</dt><dd id="total">–</dd><small id="n"></small></div>
+    <div><dt>今日の損益</dt><dd id="today">–</dd><small>朝 7 時から</small></div>
+    <div><dt>含み損益</dt><dd id="floating">–</dd><small id="positions"></small></div>
+    <div><dt>勝率</dt><dd id="win">–</dd><small id="wl"></small></div>
+    <div><dt>PF</dt><dd id="pf">–</dd><small>利益 ÷ 損失</small></div>
+    <div><dt>最大の落ち込み</dt><dd id="dd">–</dd><small id="ddr"></small></div>
+  </dl>
+  <div class="panel" id="chart"></div>
+  <div class="panel">
+    <table>
+      <thead><tr><th>決済した時刻</th><th>銘柄</th><th>売買</th><th class="num">ロット</th><th class="num">損益</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <button id="more" hidden></button>
+  </div>
+</main>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const NS = 'http://www.w3.org/2000/svg';
+const PAGE = 100;
+const NAME = { today: '今日', week: '今週', all: '全部' };
+let period = localStorage.getItem('mt5-period');
+if (!NAME[period]) period = 'all';
+let H = null, live = null, liveAt = 0, shown = PAGE, known = null, fresh = new Set(), hoverI = null;
+
+// 日本時間で表示する（PC の時刻帯に左右されない）
+const jst = (ms) => new Date(ms + 9 * 3600e3).toISOString();
+const md = (ms) => { const s = jst(ms); return `${+s.slice(5, 7)}/${+s.slice(8, 10)}`; };
+const day = (ms) => md(ms - 7 * 3600e3); // 取引日（朝 7 時から）
+const hm = (ms) => jst(ms).slice(11, 16);
+const hms = (ms) => jst(ms).slice(11, 19);
+const unit = () => (H && H.currency !== 'JPY' ? H.currency + ' ' : '¥');
+const digits = () => (H && H.currency !== 'JPY' ? 2 : 0);
+const num = (v) => Math.abs(v).toLocaleString('ja-JP', { minimumFractionDigits: digits(), maximumFractionDigits: digits() });
+const yen = (v, plus = true) => (v < 0 ? '-' : v > 0 && plus ? '+' : '') + unit() + num(v);
+const axis = (v) => (v < 0 ? '-' : '') + unit() + (Math.abs(v) >= 1000 ? +(Math.abs(v) / 1000).toFixed(1) + 'k' : +Math.abs(v).toFixed(2));
+const tone = (v) => (v > 0 ? 'gain' : v < 0 ? 'loss' : '');
+function money(id, v) { $(id).textContent = v == null ? '–' : yen(v); $(id).className = v == null ? '' : tone(v); }
+
+function el(name, attrs, parent) {
+  const e = document.createElementNS(NS, name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function niceStep(raw) {
+  const p = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 5, 10].map((m) => m * p).find((s) => s >= raw);
+}
+
+function draw() {
+  const box = $('chart');
+  box.textContent = '';
+  const p = H && H.periods[period];
+  if (!p || p.curve.length === 0) {
+    const d = document.createElement('div');
+    d.className = 'none';
+    d.textContent = H ? `${period === 'all' ? '' : NAME[period] + 'は'}まだ決済した取引がありません` : '取引履歴を読んでいます';
+    box.appendChild(d);
+    return;
+  }
+  // 横は時間ではなく取引の順に等間隔（取引の無い夜や休みで線が間延びしない）。0 番は始まりの 0 円
+  const pts = [[null, 0, 0], ...p.curve];
+  const W = box.clientWidth, HH = box.clientHeight - 16, L = 58, R = 18, T = 12, B = 26;
+  let lo = 0, hi = 0;
+  for (const q of pts) { lo = Math.min(lo, q[1]); hi = Math.max(hi, q[1]); }
+  if (lo === hi) hi = 1;
+  const step = niceStep((hi - lo) / 4), pad = (hi - lo) * 0.06;
+  lo -= lo < 0 ? pad : 0; hi += hi > 0 ? pad : 0;
+  const x = (i) => L + ((W - L - R) * i) / (pts.length - 1);
+  const y = (v) => T + ((HH - T - B) * (hi - v)) / (hi - lo);
+  const svg = el('svg', { viewBox: `0 0 ${W} ${HH}`, role: 'img', 'aria-label': `累計損益のグラフ。${NAME[period]}、${p.n} 回、いま ${yen(p.total)}` }, box);
+
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) {
+    const k = Math.round(v / step) * step;
+    el('line', { x1: L, x2: W - R, y1: y(k), y2: y(k), stroke: Math.abs(k) < 1e-9 ? 'var(--zero)' : 'var(--grid)' }, svg);
+    el('text', { x: L - 8, y: y(k) + 4, 'text-anchor': 'end' }, svg).textContent = axis(Math.abs(k) < 1e-9 ? 0 : k);
+  }
+  // 横の目盛り。複数日なら各日の最初の取引に日付、1 日なら等間隔に時刻
+  const labels = [];
+  if (period === 'today') {
+    const n = Math.max(1, Math.min(7, Math.floor((W - L - R) / 90), p.curve.length));
+    for (let j = 0; j < n; j++) { const i = n === 1 ? 1 : 1 + Math.round(((pts.length - 2) * j) / (n - 1)); labels.push([i, hm(pts[i][0])]); }
+  } else {
+    pts.forEach((q, i) => { if (i && (i === 1 || day(q[0]) !== day(pts[i - 1][0]))) labels.push([i, day(q[0])]); });
+  }
+  let lastX = -99;
+  for (const [i, s] of labels) {
+    const px = Math.min(Math.max(x(i), L + 12), W - R - 12);
+    if (px - lastX < 48) continue;
+    lastX = px;
+    el('text', { x: px, y: HH - 6, 'text-anchor': 'middle' }, svg).textContent = s;
+  }
+  // 塗りは 0 円の線まで。最大の落ち込み（山から谷まで）の区間だけ赤
+  const xy = pts.map((q, i) => `${x(i).toFixed(1)},${y(q[1]).toFixed(1)}`);
+  const area = (a, b, fill) => { if (b > a) el('path', { d: `M${x(a).toFixed(1)},${y(0)}L${xy.slice(a, b + 1).join('L')}L${x(b).toFixed(1)},${y(0)}Z`, fill }, svg); };
+  const [a, b] = p.dd_range || [0, 0];
+  area(0, a, 'var(--fill-gain)'); area(a, b, 'var(--fill-loss)'); area(b, pts.length - 1, 'var(--fill-gain)');
+  el('path', { d: 'M' + xy.join('L'), fill: 'none', stroke: 'var(--line)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
+  el('circle', { cx: x(pts.length - 1), cy: y(pts.at(-1)[1]), r: 4, fill: 'var(--line)', stroke: 'var(--surface)', 'stroke-width': 2 }, svg);
+
+  const cross = el('g', { visibility: 'hidden' }, svg);
+  const vline = el('line', { y1: T, y2: HH - B, stroke: 'var(--zero)' }, cross);
+  const dot = el('circle', { r: 4, fill: 'var(--line)', stroke: 'var(--surface)', 'stroke-width': 2 }, cross);
+  const tip = document.createElement('div');
+  tip.id = 'tip'; tip.hidden = true;
+  const tb = document.createElement('b'), t1 = document.createElement('div'), t2 = document.createElement('span');
+  tip.append(tb, t1, t2); box.appendChild(tip);
+  const show = (i) => {
+    hoverI = i;
+    const q = pts[i], px = x(i);
+    vline.setAttribute('x1', px); vline.setAttribute('x2', px); dot.setAttribute('cx', px); dot.setAttribute('cy', y(q[1]));
+    cross.setAttribute('visibility', 'visible');
+    tb.textContent = yen(q[1]); t1.textContent = `この決済 ${yen(q[2])}`; t2.textContent = `${md(q[0])} ${hms(q[0])}`;
+    tip.hidden = false;
+    tip.style.left = (px + 14 + tip.offsetWidth > W ? px - 14 - tip.offsetWidth : px + 14) + 'px';
+  };
+  const hide = () => { hoverI = null; cross.setAttribute('visibility', 'hidden'); tip.hidden = true; };
+  svg.addEventListener('pointermove', (e) => {
+    const i = Math.round(((e.clientX - svg.getBoundingClientRect().left - L) / (W - L - R)) * (pts.length - 1));
+    show(Math.min(Math.max(i, 1), pts.length - 1));
+  });
+  svg.addEventListener('pointerleave', hide);
+  if (hoverI != null && hoverI < pts.length) show(hoverI); // 見ている途中に新しい取引が来ても消さない
+}
+
+const stale = () => Date.now() - liveAt > 6000;
+
+function drawStats() {
+  const p = H && H.periods[period];
+  $('k-total').textContent = period === 'all' ? '累計損益' : `${NAME[period]}の累計`;
+  if (p) {
+    money('total', p.total);
+    money('today', H.periods.today.total);
+    $('n').textContent = `${p.n} 回`;
+    $('win').textContent = p.win_rate == null ? '–' : (p.win_rate * 100).toFixed(1) + '%';
+    $('wl').textContent = p.n ? `${p.wins} 勝 / ${p.n} 回` : '';
+    $('pf').textContent = p.pf == null ? '–' : p.pf.toFixed(2);
+    $('dd').textContent = p.dd ? yen(-p.dd) : '–';
+    $('dd').className = p.dd ? 'loss' : '';
+    if (p.dd_range) {
+      const f = (i) => { const t = p.curve[Math.max(i, 1) - 1][0]; return period === 'today' ? hm(t) : day(t); };
+      const s = f(p.dd_range[0]), e = f(p.dd_range[1]);
+      $('ddr').textContent = s === e ? s : `${s} 〜 ${e}`;
+    } else $('ddr').textContent = '';
+  } else {
+    for (const id of ['total', 'today', 'win', 'pf', 'dd']) { $(id).textContent = '–'; $(id).className = ''; }
+    for (const id of ['n', 'wl', 'ddr']) $(id).textContent = '';
+  }
+  // 古い含み損益を今の値のように見せない
+  const ok = live && live.state !== 'off' && live.state !== 'offline' && !stale();
+  money('floating', ok ? live.floating : null);
+  $('positions').textContent = !ok || live.positions == null ? '' : live.positions ? `保有 ${live.positions} 本` : '保有なし';
+}
+
+function drawRows() {
+  if (!H) { $('rows').replaceChildren(); $('more').hidden = true; return; }
+  const start = H.periods[period].start;
+  const list = H.trades.filter((t) => t.t >= start).reverse();
+  const frag = document.createDocumentFragment();
+  for (const t of list.slice(0, shown)) {
+    const tr = document.createElement('tr');
+    if (fresh.has(t.id)) tr.className = 'new';
+    const td = (s, c) => { const e = document.createElement('td'); e.textContent = s; if (c) e.className = c; tr.appendChild(e); };
+    td(`${md(t.t)} ${hms(t.t)}`); td(t.symbol); td(t.side === 'buy' ? '買い' : '売り'); td(String(t.lot), 'num'); td(yen(t.pnl), `num pnl ${tone(t.pnl)}`);
+    frag.appendChild(tr);
+  }
+  $('rows').replaceChildren(frag);
+  $('more').hidden = list.length <= shown;
+  $('more').textContent = `さらに表示（残り ${list.length - shown} 回）`;
+}
+
+function drawStatus() {
+  const s = $('status');
+  let text, warn = true;
+  if (!live) { text = 'MT5 につないでいます'; warn = false; }
+  else if (stale()) text = `更新が止まっています（最後 ${hms(liveAt)}）`;
+  else if (live.state === 'off') text = 'MT5 が起動していません';
+  else if (live.state === 'offline') text = 'MT5 が取引サーバーにつながっていません';
+  else if (live.state === 'bad') text = '取引履歴を読めません。取り直しています';
+  else if (live.state === 'sync') text = '取引履歴を読んでいます';
+  else if (H && H.gap != null && Math.abs(H.gap) >= 1) text = `履歴を同期中（残高との差 ${yen(H.gap)}）`;
+  else { text = `更新中 ${hms(liveAt)}`; warn = false; }
+  if (s.textContent !== text) s.textContent = text;
+  s.className = warn ? 'warn' : '';
+}
+
+function drawAll() {
+  document.querySelectorAll('.periods button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.p === period));
+  drawStats(); draw(); drawRows(); drawStatus();
+}
+
+document.querySelectorAll('.periods button').forEach((b) => b.addEventListener('click', () => {
+  period = b.dataset.p; localStorage.setItem('mt5-period', period);
+  shown = PAGE; hoverI = null; fresh.clear(); drawAll();
+}));
+$('more').addEventListener('click', () => { shown += PAGE; fresh.clear(); drawRows(); });
+let raf = 0;
+new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw); }).observe($('chart'));
+
+let lastHistory = '';
+function connect() {
+  const es = new EventSource('events'); // 切れたらブラウザが自動でつなぎ直す
+  es.addEventListener('history', (e) => {
+    if (e.data === lastHistory) return; // 1 分ごとの取り直しで中身が同じなら描き直さない
+    lastHistory = e.data;
+    H = JSON.parse(e.data);
+    if (!H) { known = null; drawAll(); return; } // 口座が替わった
+    const ids = new Set(H.trades.map((t) => t.id));
+    fresh = known ? new Set([...ids].filter((i) => !known.has(i))) : new Set();
+    known = ids;
+    drawAll();
+  });
+  es.addEventListener('live', (e) => {
+    live = JSON.parse(e.data);
+    // つなぎ直した時に届く、止まっている間の古い値を「今」と数えない（PC どうしの時計のずれは 30 秒まで許す）
+    liveAt = Date.now() - live.at > 30e3 ? live.at : Date.now();
+    drawStats(); drawStatus();
+  });
+  es.addEventListener('error', () => { if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000); });
+}
+connect();
+setInterval(() => { drawStatus(); if (live && stale()) drawStats(); }, 1000);
+drawAll();
+</script>
+</body>
+</html>

@@ -46,6 +46,14 @@
 - 他のチャート: BTCUSDTm・USTECm・JP225m の 1 分足
 - Mac の MT5 は古いので基準にしない。チャートが変わったら Windows の `MQL5\Profiles\Charts\Scalp\*.chr` を読み直す。
 
+## 損益のダッシュボード（`apps/mt5/dashboard/`、2026-12-22）
+
+- 見る所: Windows は `http://127.0.0.1:8770`（デスクトップの「MT5 Dashboard」）、Mac は tradelog の「MT5」。同じ画面で、Mac は開いた時に SSH の転送を自動で張る（`apps/web/lib/mt5/tunnel.ts`）。
+- 仕組み: Windows のタスク `tradelog-mt5-dashboard`（ログオン時に自動で始まる）が 1 秒ごとに MT5 の約定の件数と含み損益を見て、件数が変わったら履歴を取り直して画面へ送る。読み取りだけ。MT5 が閉じている時は待つだけで、起動はしない。
+- 数え方: 損益はブローカーの数字（損益＋手数料＋スワップ＋fee）の足し算。取引日は日本時間 7:00 から。1 回＝閉じ終わったポジション。復習・TodayStats は**建てた**時刻、ダッシュボードは**決済した**時刻で日を分けるので、7:00 をまたいで持った分だけ違う。
+- グラフ: 横は取引の順に等間隔。赤い塗りは最大の落ち込み（山から谷まで）の区間。
+- 直した後の入れ替え: `python3 -m unittest discover apps/mt5/dashboard` → `scripts/mt5.sh dash`。記録は Windows の `%USERPROFILE%\tradelog\mt5\dashboard\dashboard.log`。
+
 ## 自作の部品（`apps/mt5/indicators/`。`scripts/mt5.sh ind [名前…]` で Windows の `MQL5\Indicators\tradelog\` に置いてコンパイル）
 
 - 4 部品の正本はこのリポジトリ。Windows の別の作業（`D:\Download\mt5-scalp-windows`。QuickTrade・ScalpPanel・VWAP などの置き場）が MT5 の中の部品を直接直すことがあり、12-16 にそこで入った直し（軽くする・止まりの診断 DiagMark・自由に書く窓・抜けた線を 15 分残す）は全部取り込んだ。その時点で、リポジトリ・MT5 の中・向こうのフォルダの `indicators\tradelog\` の 4 部品は同じ（向こうの HANDOFF の恒久要件にも書いた）。

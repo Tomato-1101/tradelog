@@ -1,0 +1,343 @@
+"""MT5 の取引履歴を読み続けて、ブラウザに出す（累計損益のグラフ・数字・取引の一覧）。
+
+- 読み取りだけ。注文・変更・決済の関数は呼ばない（test_dashboard.py で確かめる）。
+- 1 秒ごとに口座の数字と約定の件数を見て、件数が変わったら履歴を全部取り直す。画面へは Server-Sent Events で送る。
+- 127.0.0.1 だけで待ち受ける（ほかの端末からは開けない。Mac からは SSH の転送を通す）。
+- 時刻: Exness のサーバーは GMT+0 で固定（公式の説明と account.json の実測が一致）なので、約定の時刻をそのまま UTC として扱う。
+- MT5 が起動していない時は待つだけ。MetaTrader5.initialize() は MT5 を勝手に起動するので、動いているのを確かめてから呼ぶ。
+- 利用者の画面の中で動かす（タスクスケジューラの Interactive）。SSH の中からは動いている MT5 に届かない。
+"""
+import datetime as dt
+import faulthandler
+import json
+import logging
+import logging.handlers
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOST, PORT = "127.0.0.1", 8770
+TERMINAL = r"C:\Program Files\MetaTrader 5 EXNESS\terminal64.exe"
+HERE = os.path.dirname(os.path.abspath(__file__))
+JST = dt.timezone(dt.timedelta(hours=9))
+DAY_START_HOUR_JST = 7  # 取引日の始まり（復習・TodayStats と同じ）
+POLL_SEC = 1.0
+HANG_SEC = 600  # MT5 の返事がこの秒数無ければ自分を終わらせ、タスクに起こし直してもらう（MT5 には触らない）
+REFRESH_SEC = 60  # 件数が変わらなくても履歴を取り直す間隔
+log = logging.getLogger("dashboard")
+
+
+# ---------- 集計（MT5 に触らない。Mac でもテストできる） ----------
+
+def net(d):
+    """1 約定の損益。ブローカーの数字を足すだけで、自分では計算しない。"""
+    return d.profit + d.commission + d.swap + d.fee
+
+
+def is_trade(d):
+    return d.type in (0, 1)  # 0 買い・1 売り。入出金（2）などは成績に入れない
+
+
+def trading_day(ms):
+    return (dt.datetime.fromtimestamp(ms / 1000, JST) - dt.timedelta(hours=DAY_START_HOUR_JST)).date()
+
+
+def day_start_ms(day):
+    return int(dt.datetime.combine(day, dt.time(DAY_START_HOUR_JST), JST).timestamp() * 1000)
+
+
+def build_trades(deals):
+    """閉じ終わったポジションを 1 回と数える（分けて決済した物も 1 回）。時刻は最後の決済。"""
+    pos = {}
+    for d in deals:
+        if not is_trade(d) or not d.position_id:
+            continue
+        p = pos.setdefault(d.position_id, {"id": d.position_id, "symbol": d.symbol, "side": None, "in": 0.0, "out": 0.0, "pnl": 0.0, "t": 0})
+        if d.entry == 0:
+            if p["side"] is None:
+                p["side"] = "buy" if d.type == 0 else "sell"
+            p["in"] += d.volume
+        else:
+            p["out"] += d.volume
+            p["t"] = max(p["t"], d.time_msc)
+        p["pnl"] += net(d)
+    out = [
+        {"id": p["id"], "t": p["t"], "symbol": p["symbol"], "side": p["side"], "lot": round(p["in"], 4), "pnl": round(p["pnl"], 2)}
+        for p in pos.values()
+        if p["in"] > 0 and p["out"] >= p["in"] - 1e-9
+    ]
+    return sorted(out, key=lambda x: (x["t"], x["id"]))
+
+
+def summarize(points, trades):
+    """points = [[時刻, 損益], ...]。累計の線・勝率・PF・最大の落ち込み（山から谷まで）を出す。"""
+    curve, total = [], 0.0
+    peak, peak_i, dd, dd_from, dd_to = 0.0, 0, 0.0, None, None
+    for i, (t, v) in enumerate(points, start=1):  # 0 番は「始まりの 0 円」
+        total += v
+        curve.append([t, round(total, 2), round(v, 2)])
+        if total > peak:
+            peak, peak_i = total, i
+        elif peak - total > dd + 1e-9:
+            dd, dd_from, dd_to = peak - total, peak_i, i
+    wins = [x["pnl"] for x in trades if x["pnl"] > 0]
+    loss = -sum(x["pnl"] for x in trades if x["pnl"] < 0)
+    return {
+        "curve": curve,
+        "total": round(total, 2),
+        "n": len(trades),
+        "wins": len(wins),
+        "win_rate": len(wins) / len(trades) if trades else None,
+        "pf": sum(wins) / loss if loss > 0 else None,
+        "dd": round(dd, 2),
+        "dd_range": [dd_from, dd_to] if dd_to is not None else None,
+    }
+
+
+def build_history(deals, now_ms, balance=None, currency="JPY"):
+    deals = sorted(deals, key=lambda d: (d.time_msc, d.ticket))
+    points = [[d.time_msc, net(d)] for d in deals if is_trade(d) and (d.entry != 0 or net(d) != 0)]
+    trades = build_trades(deals)
+    today = trading_day(now_ms)
+    starts = {"today": day_start_ms(today), "week": day_start_ms(today - dt.timedelta(days=today.weekday())), "all": 0}
+    return {
+        "day": today.isoformat(),
+        "currency": currency,
+        "periods": {
+            k: {"start": s, **summarize([p for p in points if p[0] >= s], [x for x in trades if x["t"] >= s])}
+            for k, s in starts.items()
+        },
+        "trades": trades,
+        # 残高 − 全部の約定（入出金を含む。残高に入らない信用・ボーナスは除く）の合計。0 でなければ履歴がまだ揃っていない
+        "gap": None if balance is None else round(balance - sum(net(d) for d in deals if d.type not in (3, 6)), 2),
+    }
+
+
+# ---------- 画面へ渡す入れ物 ----------
+
+class Hub:
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.data = {"history": (0, None), "live": (0, None)}
+
+    def put(self, name, obj):
+        body = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+        with self.cond:
+            self.data[name] = (self.data[name][0] + 1, body)
+            self.cond.notify_all()
+
+    def wait_new(self, seen, timeout):
+        """seen より新しい物を [(名前, 番号, 中身)] で返す。timeout まで何も無ければ空。"""
+        def fresh():
+            return [(k, v, b) for k, (v, b) in self.data.items() if b is not None and v != seen.get(k)]
+        with self.cond:
+            self.cond.wait_for(fresh, timeout)
+            return fresh()
+
+
+# ---------- MT5 を読む ----------
+
+def terminal_ready(path=TERMINAL):
+    """この MT5 の窓が画面に出ていて、固まっていないか。
+
+    プロセスの有無ではなく窓で見る。閉じる途中（窓が消えてプロセスだけ残っている間）や固まっている間に
+    initialize() を呼ぶと、MT5 を起動し直そうとしてしまうため。"""
+    import ctypes
+    from ctypes import wintypes
+    u32 = ctypes.WinDLL("user32")
+    k32 = ctypes.WinDLL("kernel32")
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        cls = ctypes.create_unicode_buffer(128)
+        u32.GetClassNameW(wintypes.HWND(hwnd), cls, 128)
+        if not cls.value.startswith("MetaQuotes::MetaTrader") or not u32.IsWindowVisible(wintypes.HWND(hwnd)):
+            return True
+        pid = wintypes.DWORD()
+        u32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+        h = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if h:
+            buf, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+            if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)) and buf.value.lower() == path.lower():
+                found.append(not u32.IsHungAppWindow(wintypes.HWND(hwnd)))
+            k32.CloseHandle(h)
+        return True
+
+    u32.EnumWindows(each, 0)
+    return bool(found) and all(found)
+
+
+class Reader(threading.Thread):
+    def __init__(self, hub, mt5, ready=terminal_ready, beat=lambda: None):
+        super().__init__(daemon=True, name="mt5")
+        self.hub, self.mt5, self.ready, self.beat = hub, mt5, ready, beat
+        self.account = None  # いま画面に出している履歴の口座（サーバー, 番号）
+
+    def live(self, state, **more):
+        self.hub.put("live", {"state": state, "at": int(time.time() * 1000), **more})
+
+    def run(self):
+        while True:
+            try:
+                self.wait_terminal()
+                self.session()
+                self.mt5.shutdown()
+            except Exception:
+                log.exception("読み取りで失敗。つなぎ直す")
+            self.live("off")
+            time.sleep(5)
+
+    def wait_terminal(self):
+        """MT5 の窓が 5 回続けて（約 5 秒）使える状態なのを見てから進む。最後に見た直後に initialize() を呼ぶ。"""
+        seen = 0
+        while True:
+            self.beat()
+            seen = seen + 1 if self.ready() else 0
+            if seen >= 5:
+                return
+            if seen == 0:
+                self.live("off")
+            time.sleep(1 if seen else 3)
+
+    def session(self):
+        mt5 = self.mt5
+        if not mt5.initialize(TERMINAL, timeout=10_000):
+            raise RuntimeError(f"initialize: {mt5.last_error()}")
+        log.info("MT5 につながった")
+        key, tried, gap, began, bad = None, float("-inf"), None, time.monotonic(), False
+        first = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
+        while True:
+            self.beat()
+            t0 = time.monotonic()
+            acc, term = mt5.account_info(), mt5.terminal_info()
+            if acc is None or term is None:
+                log.info("口座を読めない: %s", mt5.last_error())
+                return
+            who = (acc.server, acc.login)
+            if self.account not in (None, who):  # 口座が替わった。前の口座の履歴を新しい口座の数字と並べない
+                self.account, key, tried, gap, began = None, None, float("-inf"), None, t0
+                self.hub.put("history", None)
+            now_ms = int(time.time() * 1000)
+            last = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=2)
+            new_key = (who, mt5.history_deals_total(first, last), trading_day(now_ms))
+            starting = t0 - began < 120
+            # 読めなかった時と、つながった直後で残高と合わない時（履歴の同期の途中）は 5 秒おきに取り直す
+            wait = 5 if bad or (gap and starting) else REFRESH_SEC
+            if (new_key != key and not bad) or t0 - tried > wait:
+                tried = t0
+                deals = mt5.history_deals_get(first, last)
+                acc2 = mt5.account_info()
+                bad = deals is None or acc2 is None or (acc2.server, acc2.login) != who
+                if bad:
+                    log.info("履歴を読めない: %s", mt5.last_error())
+                else:
+                    h = build_history(deals, now_ms, acc2.balance, acc2.currency)
+                    gap, key = h["gap"], new_key
+                    # つなぎ直した直後の、揃っていない履歴で、出ているグラフを消さない
+                    if not (gap and starting and self.account == who):
+                        self.hub.put("history", h)
+                        self.account = who
+            state = "offline" if not term.connected else "bad" if bad else "ok" if self.account == who else "sync"
+            self.live(state, floating=round(acc.profit, 2), positions=mt5.positions_total())
+            took = time.monotonic() - t0
+            if took > 1:
+                log.info("MT5 の返事が遅い: %.1f 秒", took)
+            time.sleep(max(0.2, POLL_SEC - took))
+
+
+# ---------- 配る ----------
+
+def make_handler(hub):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        timeout = 30  # 相手が黙ったまま・受け取らないままの接続を残さない
+
+        def log_message(self, *a):
+            pass
+
+        def send(self, code, ctype, body):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            # 埋め込めるのは手元の画面（tradelog）だけ
+            self.send_header("Content-Security-Policy", "frame-ancestors 'self' http://127.0.0.1:* http://localhost:*")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            # 外のサイトが名前を 127.0.0.1 に向けて読みに来るのを断る
+            if (self.headers.get("Host") or "").rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
+                return self.send(403, "text/plain", b"forbidden")
+            path = self.path.split("?", 1)[0]
+            if path == "/":
+                with open(os.path.join(HERE, "dashboard.html"), "rb") as f:
+                    return self.send(200, "text/html; charset=utf-8", f.read())
+            if path == "/healthz":
+                return self.send(200, "text/plain", b"mt5-dashboard")
+            if path == "/events":
+                return self.events()
+            return self.send(404, "text/plain", b"not found")
+
+        def events(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            seen = {}
+            try:
+                while True:
+                    items = hub.wait_new(seen, 5)
+                    if not items:
+                        self.wfile.write(b": ping\n\n")
+                    for name, ver, body in items:
+                        self.wfile.write(b"event: " + name.encode() + b"\ndata: " + body + b"\n\n")
+                        seen[name] = ver
+                    self.wfile.flush()
+            except OSError:
+                pass  # 画面が閉じられた
+
+    return Handler
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False  # Windows では True だと 2 つ目が同じ番号で起動できてしまう
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], OSError):  # 画面が閉じられて切れただけの物は残さない
+            log.exception("配信で失敗")
+
+
+def main():
+    h = logging.handlers.RotatingFileHandler(os.path.join(HERE, "dashboard.log"), maxBytes=500_000, backupCount=1, encoding="utf-8")
+    logging.basicConfig(level=logging.INFO, handlers=[h], format="%(asctime)s %(message)s")
+    try:
+        import MetaTrader5 as mt5
+    except ImportError:
+        log.exception("MetaTrader5 の部品が無い")
+        return 1
+    hub = Hub()
+    try:
+        srv = Server((HOST, PORT), make_handler(hub))
+    except OSError as e:
+        log.error("ポート %d を開けない（もう動いている？）: %s", PORT, e)
+        return 1
+    log.info("起動 http://%s:%d", HOST, PORT)
+    # MT5 の呼び出しから戻らなくなった時の備え。Python の中が止まっていても効く
+    hang = open(os.path.join(HERE, "hang.log"), "w", encoding="utf-8")
+    Reader(hub, mt5, beat=lambda: faulthandler.dump_traceback_later(HANG_SEC, exit=True, file=hang)).start()
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

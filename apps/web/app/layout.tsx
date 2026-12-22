@@ -22,6 +22,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           <span className="brand">tradelog</span>
           <a href="/">取引</a>
           <a href="/stats">集計</a>
+          <a href="/mt5">MT5</a>
           <a href="/review">
             要確認{pending > 0 && <span className="badge">{pending}</span>}
           </a>
