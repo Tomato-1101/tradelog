@@ -230,6 +230,11 @@ class ReaderTest(unittest.TestCase):
         steps = [(1, self.D5, 5), (1, self.D5, 9, {"total": 4}), (1, self.D9, 9)]
         self.assertEqual(self.sessions(steps), [None, "sync", 1, "ok", "sync", 2, "ok"])
 
+    def test_balance_ahead_of_history_is_not_ok(self):
+        # 再接続の直後、残高だけ先に新しくなって約定の件数はまだ古い。60 秒待たずに気づく
+        got = self.sessions([(1, self.D5, 5), (1, self.D5, 9), (1, self.D9, 9)], tick=1)
+        self.assertEqual(got, [None, "sync", 1, "ok", "sync", 2, "ok"])
+
     def test_disconnected_never_replaces_graph(self):
         off = {"connected": False}
         steps = [(1, self.D5, 5)] + [(1, (), 5, off)] * 30 + [(1, (), 5), (1, self.D9, 9)]

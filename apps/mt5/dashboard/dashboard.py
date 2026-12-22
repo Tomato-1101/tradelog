@@ -328,6 +328,7 @@ class Reader(threading.Thread):
         if not mt5.initialize(TERMINAL, timeout=10_000):
             raise RuntimeError(f"initialize: {mt5.last_error()}")
         log.info("MT5 につながった")
+        # key: 出している履歴を読んだ時の（約定の件数, 取引日, 残高）。どれか変われば取り直す
         # since: 履歴が揃わなくなった時刻。揃っていれば None
         key, tried, since, failed, before = None, float("-inf"), None, False, time.monotonic()
         first = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
@@ -351,7 +352,7 @@ class Reader(threading.Thread):
                 last = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=2)
                 total, day = mt5.history_deals_total(first, last), trading_day(now_ms)
                 wait = REFRESH_SEC if since is None else 1 if t0 - since < 10 else 5
-                if (since is None and (total, day) != key) or t0 - tried >= wait:
+                if (since is None and (total, day, acc.balance) != key) or t0 - tried >= wait:
                     tried = t0
                     deals = mt5.history_deals_get(first, last)
                     acc2 = mt5.account_info()
@@ -366,7 +367,7 @@ class Reader(threading.Thread):
                     if ok:
                         self.hub.put(history=h)
                         self.count, self.shown, self.accepted = len(deals), True, h["gap"]
-                        key, since = (len(deals), day), None
+                        key, since = (len(deals), day, acc2.balance), None
                     else:
                         if since is None:
                             since = t0

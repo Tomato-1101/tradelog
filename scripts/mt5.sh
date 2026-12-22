@@ -51,6 +51,7 @@ case "${1:-}" in
   dash)
     # 履歴を読み続けて http://127.0.0.1:8770 に出す（読み取りだけ）。ログオン時に始まり、落ちていれば 1 分以内に起こし直す。
     # 新しい版は別のフォルダに揃えてから入れ替え、動き出さなければ前の版とタスクに戻す
+    win_ps "New-Item -ItemType Directory -Force (Join-Path \$env:USERPROFILE '$REMOTE_DIR\\dashboard-new'.Replace('/', '\\')) | Out-Null" >/dev/null
     for f in dashboard.py dashboard.html; do
       win_put "$ROOT/apps/mt5/dashboard/$f" "$REMOTE_DIR/dashboard-new/$f" || { log "送れなかった: $f（動いている版はそのまま）"; exit 1; }
     done
@@ -80,7 +81,10 @@ case "${1:-}" in
       if (\$got -ne '$sums') { throw '送ったファイルの中身が違う（動いている版はそのまま）' }
       \$xml = if (Get-ScheduledTask -TaskName '$DASH_TASK' -ErrorAction SilentlyContinue) { Export-ScheduledTask -TaskName '$DASH_TASK' } else { \$null }
       New-Item -ItemType Directory -Force \$dir, \$old | Out-Null
-      \$files | ForEach-Object { if (Test-Path (Join-Path \$dir \$_)) { Copy-Item -Force (Join-Path \$dir \$_) \$old } }
+      # 控えを取るのは今の版が動いている時だけ（前の入れ替えに失敗した版で、最後に動いていた版の控えを潰さない）
+      if ((& \$up) -or -not (Test-Path (Join-Path \$old 'dashboard.py'))) {
+        \$files | ForEach-Object { if (Test-Path (Join-Path \$dir \$_)) { Copy-Item -Force (Join-Path \$dir \$_) \$old } }
+      }
       try {
         & \$halt
         \$files | ForEach-Object { Copy-Item -Force (Join-Path \$new \$_) \$dir }
@@ -90,7 +94,7 @@ case "${1:-}" in
         \$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
         Register-ScheduledTask -TaskName '$DASH_TASK' -Description 'tradelog: MT5 の損益のダッシュボード（読み取りだけ・注文はしない）' -Action \$a -Principal \$p -Trigger \$t -Settings \$s -Force | Out-Null
         & \$start
-        Set-Content -Encoding ASCII -Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'MT5 Dashboard.url') -Value \"[InternetShortcut]\`r\`nURL=http://127.0.0.1:8770/\"
+        try { Set-Content -Encoding ASCII -Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'MT5 Dashboard.url') -Value \"[InternetShortcut]\`r\`nURL=http://127.0.0.1:8770/\" } catch { 'デスクトップのショートカットは作れなかった: ' + \$_ }
         Get-Content (Join-Path \$dir 'dashboard.log') -Tail 5 -Encoding UTF8
         'DASH_OK'
       } catch {
@@ -104,7 +108,11 @@ case "${1:-}" in
             Enable-ScheduledTask -TaskName '$DASH_TASK' | Out-Null
             & \$start
             'ROLLED_BACK'
-          } catch { 'ROLLBACK_FAILED: ' + \$_ }
+          } catch {
+            'ROLLBACK_FAILED: ' + \$_
+            Enable-ScheduledTask -TaskName '$DASH_TASK' -ErrorAction SilentlyContinue | Out-Null  # 次のログオンで起き上がれるように
+            Get-ScheduledTask -TaskName '$DASH_TASK' -ErrorAction SilentlyContinue | Select-Object TaskName, State | Format-List | Out-String
+          }
         }
       }")"
     printf '%s\n' "$out"
