@@ -31,6 +31,9 @@ main { max-width: 1280px; margin: 0 auto; padding: 16px; }
 .periods button:hover { color: var(--fg); }
 .periods button[aria-pressed=true] { background: var(--surface-2); color: var(--fg); font-weight: 600; }
 .periods button:focus-visible { outline: 2px solid var(--line); outline-offset: -2px; }
+.periods { flex: none; }
+.periods button { white-space: nowrap; }
+@media (max-width: 620px) { .top { min-height: 36px; } } /* 右の文が 2 行になっても、下がずれない */
 #status { font-size: 12px; color: var(--muted); text-align: right; min-height: 18px; }
 #status.warn { color: var(--warn); }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 12px; }
@@ -405,7 +408,8 @@ function drawStatus() {
   const s = $('status');
   let text, warn = true;
   if (REMOTE && downAt && Date.now() - downAt > 10e3) text = 'サーバーにつながりません';
-  else if (REMOTE && !live && !downAt && Date.now() - openAt > 10e3) text = `PC 未接続${H && savedAt ? `（${savedAt < todayStart() ? md(savedAt) : hms(savedAt).slice(0, 5)} の成績）` : ''}`;
+  else if (REMOTE && (!live || stale()) && (downAt || Date.now() - openAt < 10e3)) { text = 'つないでいます'; warn = false; }
+  else if (REMOTE && !live) text = `PC 未接続${H && savedAt ? `（${savedAt < todayStart() ? md(savedAt) : hms(savedAt).slice(0, 5)} の成績）` : ''}`;
   else if (!live) { text = 'MT5 につないでいます'; warn = false; }
   else if (stale()) text = `更新が止まっています（最後 ${hms(liveAt)}）`;
   else if (live.state === 'off') text = 'MT5 が起動していません';
@@ -490,7 +494,7 @@ function connectRemote() {
     const i = e.data.indexOf('\n');
     if (i < 0) return; // pong
     const [kind, at] = e.data.slice(0, i).split(' ');
-    if (kind === 'history') { savedAt = +at; onHistory(e.data.slice(i + 1)); } else onLive(e.data.slice(i + 1));
+    if (kind === 'history') { savedAt = +at; openAt = Date.now(); onHistory(e.data.slice(i + 1)); } else onLive(e.data.slice(i + 1));
   };
   ws.onclose = () => {
     if (feed !== ws) return;
@@ -499,20 +503,24 @@ function connectRemote() {
     if (!document.hidden) { retry = setTimeout(connectRemote, wait * 1000); wait = Math.min(wait * 2, 60); }
   };
 }
-if (REMOTE) document.addEventListener('visibilitychange', () => {
+if (REMOTE) addEventListener('online', () => { if (!document.hidden) { wait = 2; connectRemote(); } });
+document.addEventListener('visibilitychange', () => {
   clearTimeout(hideTimer);
+  if (!REMOTE) { if (!document.hidden) tick(); return; }
   if (document.hidden) hideTimer = setTimeout(disconnectRemote, 60e3);
   else if (!feed || Date.now() - heardAt > 15e3) { wait = 2; downAt = Date.now(); connectRemote(); } // スマホは戻った時に、切れたつなぎが生きて見えることがある
+  if (!document.hidden) tick(); // 隠れている間は時計が止まる。戻った瞬間に古い含み損益を見せない
 });
 if (!REMOTE) connectLocal(); else if (!document.hidden) connectRemote(); // 裏のタブで開いた時は、表に出てからつなぐ
 if (REMOTE) setInterval(() => { if (feed?.readyState === WebSocket.OPEN) feed.send('ping'); }, 10e3);
 if (parent !== window) parent.postMessage('mt5-ready', '*'); // tradelog の枠に、中身が動き出したと伝える
 let drawnDay = todayStart();
-setInterval(() => {
+function tick() {
   if (drawnDay !== todayStart()) { drawnDay = todayStart(); drawAll(); }
   drawStatus(); if (live && stale()) drawLive();
   if (REMOTE && feed && !document.hidden && Date.now() - heardAt > 30e3) connectRemote(); // 電波が替わると、切れたと知らされないことがある
-}, 1000);
+}
+setInterval(tick, 1000);
 drawAll();
 </script>
 </body>

@@ -55,8 +55,8 @@
 - グラフ: 横は取引の順に等間隔。赤い塗りは最大の落ち込み（山から谷まで）の区間。
 - どこからでも見る（`apps/mt5/cloud/`、Cloudflare）: Windows の `cloud.py` が、手元の画面と同じ中身を Cloudflare の中継へ送り、中継が開いている画面へ配る。住所は `cat ~/.config/tradelog/mt5-cloud-name` の名前の workers.dev（リポジトリは公開なので、住所を書かない）
   - ログインは無い（本人が選んだ）。住所を知る人は誰でも損益・残高・取引の一覧を見られる。検索には載せない。書き込めるのは、合言葉（Windows の `tradelog\mt5\cloud.json`）を持つ Windows だけ。中継にあるのはハッシュだけ
-  - Windows が消えていても、最後に届いた成績は見られる（「PC 未接続（最後の成績）」と出る）。含み損益などの「いまの値」は中継に残さず、見ている人がいる間だけ送る
-  - 直した後の配備: `scripts/mt5.sh cloud`（中継と画面）。`cloud.py`・`dashboard.py` を直した時は `scripts/mt5.sh dash` も
+  - Windows が消えていても、最後に届いた成績は見られる（「PC 未接続（13:33 の成績）」のように、いつの成績かも出る）。含み損益などの「いまの値」は中継に残さず、見ている人がいる間だけ送る
+  - 直した後の配備: `scripts/mt5.sh cloud`（中継・画面・Windows の常駐をまとめて入れ替え、Windows から送れているかまで確かめる）
   - 住所を変える（人に知られた時）: 名前のファイルを消して `scripts/mt5.sh cloud`、古い方は `wrangler delete --name <古い名前>`。外に出すのをやめる: Windows の `cloud.json` を消して `scripts/mt5.sh dash`、続けて `wrangler delete`
 - 直した後の入れ替え: `python3 -m unittest discover apps/mt5/dashboard` → `scripts/mt5.sh dash`（新しい版が動き出さなければ、自動で前の版に戻る）。記録は Windows の `%USERPROFILE%\tradelog\mt5\dashboard\dashboard.log`。
 

@@ -126,12 +126,14 @@ case "${1:-}" in
     # 書き込みの合言葉は Windows の中で作って cloud.json に置き、外へ出すのはハッシュだけ（Mac にも Cloudflare にも合言葉は無い）。
     # 住所はリポジトリが公開なので書かず、最初の配備の時に推測できない名前を作って手元に残す
     name_file="$HOME/.config/tradelog/mt5-cloud-name"
+    mkdir -p "$(dirname "$name_file")"
     if [ ! -s "$name_file" ]; then (umask 077; echo "mt5-$(openssl rand -hex 8)" >"$name_file") || exit 1; fi
     name="$(cat "$name_file")"
     [[ "$name" =~ ^[a-z0-9-]+$ ]] || { log "名前の形が違う: $name_file"; exit 1; }
     conf="\$f = Join-Path \$env:USERPROFILE '$REMOTE_DIR\\cloud.json'.Replace('/', '\\')
       \$ErrorActionPreference = 'Stop'
       \$c = if (Test-Path \$f) { Get-Content \$f -Raw -Encoding UTF8 | ConvertFrom-Json } else { \$null }
+      New-Item -ItemType Directory -Force (Split-Path \$f) | Out-Null
       \$save = { [IO.File]::WriteAllText(\"\$f.part\", (\$c | ConvertTo-Json)); Move-Item -Force \"\$f.part\" \$f }"
     hash="$(win_ps "$conf
       if (-not \$c) {

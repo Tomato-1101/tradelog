@@ -86,7 +86,8 @@ export class Feed extends DurableObject {
   }
 
   webSocketMessage(ws, message) {
-    if (typeof message !== 'string' || !this.ctx.getTags(ws).includes('push')) return;
+    if (!this.ctx.getTags(ws).includes('push')) return ws.close(1008, 'read only'); // 見る側から来てよいのは ping だけ（ここには届かない）。連打で無料枠を使わせない
+    if (typeof message !== 'string') return;
     if (message.startsWith('history\n')) {
       const body = message.slice(8), at = Date.now();
       this.ctx.storage.transactionSync(() => {
