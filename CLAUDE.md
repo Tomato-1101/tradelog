@@ -1,6 +1,8 @@
 # tradelog — プロジェクト指針（毎セッション自動読込）
 
-ローカル完結のトレード復習 + 資産管理アプリ。構成や機能の一次資料は `README.md` と `docs/`。
+ローカル完結のトレード復習アプリ。構成や機能の一次資料は `README.md` と `docs/`。
+**2026-12-22 から MT5 専用**（本人指示）。最初の画面は `apps/mt5/dashboard`（Windows で常駐、`scripts/mt5.sh dash` で入れ替え、説明は `docs/mt5-review.md`）。
+SBI・ペーパーの画面とデータはリンクを外して残してあるだけなので、頼まれない限り手を入れない。
 
 - `apps/web`: Next.js 16 (App Router) + Prisma 7 (SQLite) + lightweight-charts v5（Node 22 以上）。
   ペーパー/SBI の取り込み・約定確定・Round 集計・統計・AI 書き出しも TS でここに一本化（`lib/` と `scripts/`）
