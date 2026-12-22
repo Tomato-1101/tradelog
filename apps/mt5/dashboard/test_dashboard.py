@@ -2,11 +2,16 @@
 
 実データの照合は data/mt5/<取引日>/deals.csv がある時だけ（TRADELOG_DATA で場所を差し替え）。
 正解値は同じ場所の review-data.md（npm run mt5:review の数字）から読む。リポジトリは公開なので、成績の数字をここに書かない。"""
+import base64
 import csv
 import glob
+import hashlib
 import http.client
+import json
 import os
+import queue
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -15,6 +20,7 @@ from collections import namedtuple
 from types import SimpleNamespace
 from unittest import mock
 
+import cloud
 import dashboard as D
 
 Deal = namedtuple("Deal", "ticket time_msc type entry position_id volume price profit commission swap fee symbol")
@@ -286,6 +292,95 @@ class Http(unittest.TestCase):
         self.hub.put(history={"n": 1})
         self.assertEqual([r.readline(), r.readline()], [b"event: history\n", b'data: {"n":1}\n'])
         c.close()
+
+
+class FakeRelay:
+    """apps/mt5/cloud/worker.js の代わり。受け取った文を self.got に貯め、say() で文を送る。"""
+
+    def __init__(self):
+        self.srv = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self.srv.getsockname()[1]}"
+        self.got, self.conn, self.head, self.accepted = queue.Queue(), None, None, threading.Semaphore(0)
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def loop(self):
+        while True:
+            try:
+                c, _ = self.srv.accept()
+            except OSError:
+                return
+            f = c.makefile("rb")
+            self.head = b"".join(iter(f.readline, b"\r\n")).decode()
+            key = re.search(r"Sec-WebSocket-Key: (\S+)", self.head).group(1)
+            ok = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            c.sendall(f"HTTP/1.1 101 Switching Protocols\r\nsec-websocket-accept: {ok}\r\n\r\n".encode())
+            self.conn = c
+            self.accepted.release()
+            while True:
+                h = f.read(2)
+                if len(h) < 2:
+                    break
+                n = h[1] & 0x7F
+                n = int.from_bytes(f.read(2 if n == 126 else 8), "big") if n > 125 else n
+                mask = f.read(4)
+                self.got.put((h[0] & 15, bytes(b ^ mask[i % 4] for i, b in enumerate(f.read(n)))))
+
+    def say(self, text, op=1):
+        self.conn.sendall(bytes([0x80 | op, len(text)]) + text)
+
+
+class CloudTest(unittest.TestCase):
+    def setUp(self):
+        self.relay, self.hub = FakeRelay(), D.Hub()
+        self.addCleanup(self.relay.srv.close)
+
+    def start(self):
+        patch = mock.patch.object(cloud.time, "sleep", lambda s: threading.Event().wait(0.05))
+        patch.start()
+        self.addCleanup(patch.stop)
+        cloud.Cloud(self.hub, self.relay.url, "tok").start()
+        self.assertTrue(self.relay.accepted.acquire(timeout=5))
+
+    def next(self):
+        return self.relay.got.get(timeout=5)
+
+    def test_sends_history_always_and_live_only_while_watched(self):
+        big = {"n": "あ" * 40000}  # 65,535 バイトを超える長さ
+        self.hub.put(history=None, live={"at": 1})
+        self.start()
+        self.assertIn("Authorization: Bearer tok", self.relay.head)
+        self.hub.put(history=big, live={"at": 2})
+        op, body = self.next()
+        self.assertEqual((op, json.loads(body.split(b"\n", 1)[1])), (1, big))  # null と、見る人のいない間の「いまの値」は送らない
+        self.hub.put(history=big)  # 同じ中身は送らない
+        self.relay.say(b"watch 1")
+        deadline = time.monotonic() + 5
+        while self.relay.got.empty() and time.monotonic() < deadline:
+            self.hub.put(live={"at": 3})
+            time.sleep(0.05)
+        self.assertEqual(self.next(), (1, b'live\n{"at":3}'))
+
+    def test_reconnects_and_resends_history(self):
+        self.hub.put(history={"n": 1})
+        self.start()
+        self.assertEqual(self.next(), (1, b'history\n{"n":1}'))
+        self.relay.say(b"\x0f\xa0", 8)
+        self.assertTrue(self.relay.accepted.acquire(timeout=5))
+        self.assertEqual(self.next(), (1, b'history\n{"n":1}'))
+
+    def test_answers_ping_and_split_frames(self):
+        self.start()
+        self.relay.conn.sendall(b"\x89")
+        time.sleep(0.1)
+        self.relay.conn.sendall(b"\x02hi")
+        self.assertEqual(self.next(), (10, b"hi"))
+
+    def test_plain_http_only_to_this_machine(self):
+        with self.assertRaises(ValueError):
+            cloud.Socket("http://example.com", "tok")
+
+    def test_no_config_means_off(self):
+        self.assertIsNone(cloud.load_config("/nonexistent/cloud.json"))
 
 
 if __name__ == "__main__":

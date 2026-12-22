@@ -5,6 +5,7 @@
 #   scripts/mt5.sh ind                apps/mt5/indicators/*.mq5 を Windows の MQL5\Indicators\tradelog に置いてコンパイルする
 #   scripts/mt5.sh scan [日数]        前 N 日（既定 90）の取引日ごとの建てた回数だけを出す（何も書き出さない）
 #   scripts/mt5.sh dash               損益のダッシュボード（apps/mt5/dashboard）を Windows に置いて常駐させる（直した後もこれで入れ替え）
+#   scripts/mt5.sh cloud              どこからでも見られる所（apps/mt5/cloud、Cloudflare）へ配備し、Windows から送るようにする（直した後もこれ）
 # 取引日は日本時間 07:00 から翌 07:00（金の毎日の休場が 07:00 前後なので、夜中の取引は前の日に入る）。
 # 書き出しは注文・決済を一切しない。Windows に要るのは Python と MetaQuotes 公式の MetaTrader5 部品（pip --user で入れた）。
 # SSH の中からは動いている MT5 に届かないので、利用者の画面の中で動くタスク（LogonType Interactive）を起こして動かす。
@@ -52,17 +53,17 @@ case "${1:-}" in
     # 履歴を読み続けて http://127.0.0.1:8770 に出す（読み取りだけ）。ログオン時に始まり、落ちていれば 1 分以内に起こし直す。
     # 新しい版は別のフォルダに揃えてから入れ替え、動き出さなければ前の版とタスクに戻す
     win_ps "New-Item -ItemType Directory -Force (Join-Path \$env:USERPROFILE '$REMOTE_DIR\\dashboard-new'.Replace('/', '\\')) | Out-Null" >/dev/null
-    for f in dashboard.py dashboard.html; do
+    for f in dashboard.py dashboard.html cloud.py; do
       win_put "$ROOT/apps/mt5/dashboard/$f" "$REMOTE_DIR/dashboard-new/$f" || { log "送れなかった: $f（動いている版はそのまま）"; exit 1; }
     done
-    sums="$(cd "$ROOT/apps/mt5/dashboard" && shasum -a 256 dashboard.py dashboard.html | awk '{printf "%s%s", (NR > 1 ? "," : ""), toupper($1)}')"
+    sums="$(cd "$ROOT/apps/mt5/dashboard" && shasum -a 256 dashboard.py dashboard.html cloud.py | awk '{printf "%s%s", (NR > 1 ? "," : ""), toupper($1)}')"
     out="$(win_ps "
       \$ErrorActionPreference = 'Stop'
       \$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
       \$base = Join-Path \$env:USERPROFILE '$REMOTE_DIR'.Replace('/', '\\')
       \$dir = Join-Path \$base 'dashboard'; \$new = Join-Path \$base 'dashboard-new'; \$old = Join-Path \$base 'dashboard-old'
       \$py = Join-Path \$dir 'dashboard.py'
-      \$files = 'dashboard.py', 'dashboard.html'
+      \$files = 'dashboard.py', 'dashboard.html', 'cloud.py'
       \$up = { try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 http://127.0.0.1:8770/healthz).Content -eq 'mt5-dashboard' } catch { \$false } }
       \$halt = {
         if (Get-ScheduledTask -TaskName '$DASH_TASK' -ErrorAction SilentlyContinue) {
@@ -103,7 +104,7 @@ case "${1:-}" in
         if (\$xml) {
           try {
             & \$halt
-            \$files | ForEach-Object { Copy-Item -Force (Join-Path \$old \$_) \$dir }
+            \$files | ForEach-Object { if (Test-Path (Join-Path \$old \$_)) { Copy-Item -Force (Join-Path \$old \$_) \$dir } }
             Register-ScheduledTask -TaskName '$DASH_TASK' -Xml \$xml -Force | Out-Null
             Enable-ScheduledTask -TaskName '$DASH_TASK' | Out-Null
             & \$start
@@ -120,6 +121,36 @@ case "${1:-}" in
       printf '%s\n' "$out" | grep -qx ROLLED_BACK && log "新しい版が動かなかったので、前の版に戻した" || log "ダッシュボードを入れ替えられなかった"
       exit 1
     }
+    ;;
+  cloud)
+    # 書き込みの合言葉は Windows の中で作って cloud.json に置き、外へ出すのはハッシュだけ（Mac にも Cloudflare にも合言葉は無い）。
+    # 住所はリポジトリが公開なので書かず、最初の配備の時に推測できない名前を作って手元に残す
+    name_file="$HOME/.config/tradelog/mt5-cloud-name"
+    if [ ! -s "$name_file" ]; then (umask 077; echo "mt5-$(openssl rand -hex 8)" >"$name_file") || exit 1; fi
+    name="$(cat "$name_file")"
+    [[ "$name" =~ ^[a-z0-9-]+$ ]] || { log "名前の形が違う: $name_file"; exit 1; }
+    conf="\$f = Join-Path \$env:USERPROFILE '$REMOTE_DIR\\cloud.json'.Replace('/', '\\')
+      \$ErrorActionPreference = 'Stop'
+      \$c = if (Test-Path \$f) { Get-Content \$f -Raw -Encoding UTF8 | ConvertFrom-Json } else { \$null }
+      \$save = { [IO.File]::WriteAllText(\"\$f.part\", (\$c | ConvertTo-Json)); Move-Item -Force \"\$f.part\" \$f }"
+    hash="$(win_ps "$conf
+      if (-not \$c) {
+        \$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes(\$b)
+        \$c = [pscustomobject]@{ url = ''; token = -join (\$b | ForEach-Object { \$_.ToString('x2') }) }; & \$save
+      }
+      -join ([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes(\$c.token)) | ForEach-Object { \$_.ToString('x2') })" | tail -1)"
+    [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { log "Windows で合言葉を用意できなかった"; exit 1; }
+    out="$(cd "$ROOT/apps/mt5/cloud" && wrangler deploy --name "$name" --var "PUSH_HASH:$hash" 2>&1)" || { printf '%s\n' "$out"; log "配備できなかった"; exit 1; }
+    url="$(printf '%s\n' "$out" | grep -oE "https://$name\.[a-z0-9-]+\.workers\.dev" | head -1)"
+    [ -n "$url" ] || { printf '%s\n' "$out"; log "配備した住所が分からない"; exit 1; }
+    saved="$(win_ps "$conf
+      if (\$c.url -eq '$url') { 'SAME' } else { \$c.url = '$url'; & \$save; 'SAVED' }" | tail -1)"
+    log "配備した: $url"
+    case "$saved" in
+      SAME) ;;
+      SAVED) log "Windows の常駐を入れ替えて、送り始める"; exec "$0" dash ;;
+      *) log "住所を Windows に書けなかった"; exit 1 ;;
+    esac
     ;;
   ind)
     IND_REMOTE="AppData/Roaming/MetaQuotes/Terminal/53785E099C927DB68A545C249CDBCE06/MQL5/Indicators/tradelog"
@@ -207,5 +238,5 @@ case "${1:-}" in
     done
     ;;
   *)
-    sed -n 2,7p "$0"; exit 1 ;;
+    sed -n 2,8p "$0"; exit 1 ;;
 esac

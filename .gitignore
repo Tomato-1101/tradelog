@@ -86,3 +86,6 @@ data/mt5/
 
 # ほかの人の取引データ（スクショ・書き起こし。第三者の実データなので公開しない）
 data/people/
+
+# Cloudflare（wrangler の作業場所）
+.wrangler/

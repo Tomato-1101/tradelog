@@ -6,6 +6,7 @@
 - 時刻: Exness のサーバーは GMT+0 で固定（公式の説明と account.json の実測が一致）なので、約定の時刻をそのまま UTC として扱う。
 - MT5 が起動していない時は待つだけ。MetaTrader5.initialize() は MT5 を勝手に起動するので、動いているのを確かめてから呼び、
   確かめた直後に閉じられた時のために、このプロセスから別のプログラムを起動できないようにしておく（forbid_children）。
+- どこからでも見る画面（apps/mt5/cloud）へは、cloud.json がある時だけ cloud.py が同じ中身を送る。
 - 利用者の画面の中で動かす（タスクスケジューラの Interactive）。SSH の中からは動いている MT5 に届かない。
 """
 import datetime as dt
@@ -29,6 +30,7 @@ POLL_SEC = 1.0
 HANG_SEC = 600  # MT5 の返事がこの秒数無ければ自分を終わらせ、タスクに起こし直してもらう（MT5 には触らない）
 REFRESH_SEC = 60  # 件数が変わらなくても履歴を取り直す間隔
 SETTLE_SEC = 120  # 履歴と残高が合わない時に、同期の途中とみて待つ長さ。過ぎたら差を添えて出す
+CLOUD_CONFIG = os.path.join(os.path.dirname(HERE), "cloud.json")
 log = logging.getLogger("dashboard")
 
 
@@ -473,6 +475,13 @@ def main():
     # MT5 の呼び出しから戻らなくなった時の備え。Python の中が止まっていても効く
     hang = open(os.path.join(HERE, "hang.log"), "w", encoding="utf-8")
     Reader(hub, mt5, beat=lambda: faulthandler.dump_traceback_later(HANG_SEC, exit=True, file=hang)).start()
+    try:
+        import cloud
+        conf = cloud.load_config(CLOUD_CONFIG)
+        if conf:
+            cloud.Cloud(hub, *conf).start()
+    except Exception:
+        log.exception("外の画面への送信を始められない。手元の画面はそのまま動かす")
     srv.serve_forever()
 
 

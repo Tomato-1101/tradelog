@@ -1,0 +1,10 @@
+{
+  // 損益のダッシュボードを、どこからでも開ける所（Cloudflare）に出す。配備は scripts/mt5.sh cloud。
+  // 住所になる name は、このリポジトリが公開なので書かない（~/.config/tradelog/mt5-cloud-name に置き、配備の時に渡す）
+  "main": "worker.js",
+  "compatibility_date": "2026-08-18",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "FEED", "class_name": "Feed" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Feed"] }]
+}

@@ -152,6 +152,7 @@ const NAME = { today: '今日', week: '今週', all: '全部' };
 let period = null;
 try { period = localStorage.getItem('mt5-period'); } catch { /* 保存を使えない設定。期間を覚えないだけ */ }
 if (!NAME[period]) period = 'all';
+const REMOTE = document.documentElement.dataset.feed === 'ws', bootAt = Date.now();
 let H = null, live = null, liveAt = 0, shown = PAGE, known = null, fresh = new Set(), hoverI = null;
 
 // 日本時間で表示する（PC の時刻帯に左右されない）
@@ -402,7 +403,8 @@ function drawRows() {
 function drawStatus() {
   const s = $('status');
   let text, warn = true;
-  if (!live) { text = 'MT5 につないでいます'; warn = false; }
+  if (!live && REMOTE && Date.now() - bootAt > 10e3) text = H ? 'PC 未接続（最後の成績）' : 'PC 未接続';
+  else if (!live) { text = 'MT5 につないでいます'; warn = false; }
   else if (stale()) text = `更新が止まっています（最後 ${hms(liveAt)}）`;
   else if (live.state === 'off') text = 'MT5 が起動していません';
   else if (live.state === 'offline') text = 'MT5 が取引サーバーにつながっていません';
@@ -433,43 +435,75 @@ new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFram
 // 口座が替わったら、前の口座の数字も、見ていた月や行も持ち越さない
 function reset() { H = null; live = null; known = null; month = null; hoverI = null; shown = PAGE; fresh.clear(); }
 
-let lastHistory = '';
-function connect() {
-  const es = new EventSource('events'); // 切れたらブラウザが自動でつなぎ直す
-  let lastAt = null;
-  es.addEventListener('open', () => { lastAt = null; });
-  es.addEventListener('history', (e) => {
-    if (e.data === lastHistory) return; // 1 分ごとの取り直しで中身が同じなら描き直さない
-    lastHistory = e.data;
-    const h = JSON.parse(e.data);
-    if (!h || (H && h.acct !== H.acct)) reset();
-    H = h;
-    if (H) {
-      const ids = new Set(H.trades.map((t) => t.id));
-      fresh = known ? new Set([...ids].filter((i) => !known.has(i))) : new Set();
-      known = ids;
-      if (live && live.acct && live.acct !== H.acct) live = null;
-    }
-    drawAll();
-  });
-  es.addEventListener('live', (e) => {
-    const d = JSON.parse(e.data), first = lastAt == null;
-    if (d.at === lastAt) return;
-    lastAt = d.at;
-    // つないだ直後の 1 通目は、サーバーが止まっている間の古い値かもしれない。次の値（ふだんは 1 秒後）が来てから「今」として出す
-    if (first) return;
-    if (H && d.acct && d.acct !== H.acct) { reset(); lastHistory = ''; live = d; liveAt = Date.now(); drawAll(); return; }
-    live = d; liveAt = Date.now();
-    drawLive(); drawStatus();
-  });
-  es.addEventListener('error', () => { if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000); });
+let lastHistory = '', lastAt = null, heardAt = Date.now();
+function onOpen() { lastAt = null; heardAt = Date.now(); }
+function onHistory(data) {
+  heardAt = Date.now();
+  if (data === lastHistory) return; // 1 分ごとの取り直しで中身が同じなら描き直さない
+  lastHistory = data;
+  const h = JSON.parse(data);
+  if (!h || (H && h.acct !== H.acct)) reset();
+  H = h;
+  if (H) {
+    const ids = new Set(H.trades.map((t) => t.id));
+    fresh = known ? new Set([...ids].filter((i) => !known.has(i))) : new Set();
+    known = ids;
+    if (live && live.acct && live.acct !== H.acct) live = null;
+  }
+  drawAll();
 }
-connect();
+function onLive(data) {
+  heardAt = Date.now();
+  const d = JSON.parse(data), first = lastAt == null;
+  if (d.at === lastAt) return;
+  lastAt = d.at;
+  // つないだ直後の 1 通目は、サーバーが止まっている間の古い値かもしれない。次の値（ふだんは 1 秒後）が来てから「今」として出す
+  if (first) return;
+  if (H && d.acct && d.acct !== H.acct) { reset(); lastHistory = ''; live = d; liveAt = Date.now(); drawAll(); return; }
+  live = d; liveAt = Date.now();
+  drawLive(); drawStatus();
+}
+
+function connectLocal() {
+  const es = new EventSource('events'); // 切れたらブラウザが自動でつなぎ直す
+  es.addEventListener('open', onOpen);
+  es.addEventListener('history', (e) => onHistory(e.data));
+  es.addEventListener('live', (e) => onLive(e.data));
+  es.addEventListener('error', () => { if (es.readyState === EventSource.CLOSED) setTimeout(connectLocal, 3000); });
+}
+
+// 外（Cloudflare）から開いた時は WebSocket。見ていない間は切って、無料枠と Windows の送信を使わない
+let feed = null, retry = 0, wait = 2, hideTimer = 0;
+function disconnectRemote() { clearTimeout(retry); if (feed) { const old = feed; feed = null; old.close(); } }
+function connectRemote() {
+  disconnectRemote();
+  const ws = feed = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live`);
+  heardAt = Date.now();
+  ws.onopen = () => { if (feed === ws) onOpen(); };
+  ws.onmessage = (e) => {
+    if (feed !== ws) return;
+    wait = 2;
+    const i = e.data.indexOf('\n');
+    (e.data.slice(0, i) === 'history' ? onHistory : onLive)(e.data.slice(i + 1));
+  };
+  ws.onclose = () => {
+    if (feed !== ws) return;
+    feed = null;
+    if (!document.hidden) { retry = setTimeout(connectRemote, wait * 1000); wait = Math.min(wait * 2, 60); }
+  };
+}
+if (REMOTE) document.addEventListener('visibilitychange', () => {
+  clearTimeout(hideTimer);
+  if (document.hidden) hideTimer = setTimeout(disconnectRemote, 60e3);
+  else if (!feed || Date.now() - heardAt > 5000) { wait = 2; connectRemote(); } // スマホは戻った時に、切れたつなぎが生きて見えることがある
+});
+if (REMOTE) connectRemote(); else connectLocal();
 if (parent !== window) parent.postMessage('mt5-ready', '*'); // tradelog の枠に、中身が動き出したと伝える
 let drawnDay = todayStart();
 setInterval(() => {
   if (drawnDay !== todayStart()) { drawnDay = todayStart(); drawAll(); }
   drawStatus(); if (live && stale()) drawLive();
+  if (REMOTE && feed && !document.hidden && Date.now() - heardAt > 30e3) connectRemote(); // 電波が替わると、切れたと知らされないことがある
 }, 1000);
 drawAll();
 </script>
