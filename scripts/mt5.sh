@@ -49,34 +49,69 @@ case "${1:-}" in
       Get-ScheduledTask -TaskName '$TASK' | Select-Object TaskName, State | Format-List | Out-String"
     ;;
   dash)
-    # 履歴を読み続けて http://127.0.0.1:8770 に出す（読み取りだけ）。ログオン時に始まり、落ちていれば 1 分以内に起こし直す
-    win_ps "New-Item -ItemType Directory -Force (Join-Path \$env:USERPROFILE '$REMOTE_DIR\\dashboard'.Replace('/', '\\')) | Out-Null" >/dev/null
+    # 履歴を読み続けて http://127.0.0.1:8770 に出す（読み取りだけ）。ログオン時に始まり、落ちていれば 1 分以内に起こし直す。
+    # 新しい版は別のフォルダに揃えてから入れ替え、動き出さなければ前の版とタスクに戻す
     for f in dashboard.py dashboard.html; do
-      win_put "$ROOT/apps/mt5/dashboard/$f" "$REMOTE_DIR/dashboard/$f" || { log "送れなかった: $f"; exit 1; }
+      win_put "$ROOT/apps/mt5/dashboard/$f" "$REMOTE_DIR/dashboard-new/$f" || { log "送れなかった: $f（動いている版はそのまま）"; exit 1; }
     done
+    sums="$(cd "$ROOT/apps/mt5/dashboard" && shasum -a 256 dashboard.py dashboard.html | awk '{printf "%s%s", (NR > 1 ? "," : ""), toupper($1)}')"
     out="$(win_ps "
       \$ErrorActionPreference = 'Stop'
       \$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-      \$py = Join-Path \$env:USERPROFILE '$REMOTE_DIR\\dashboard\\dashboard.py'.Replace('/', '\\')
+      \$base = Join-Path \$env:USERPROFILE '$REMOTE_DIR'.Replace('/', '\\')
+      \$dir = Join-Path \$base 'dashboard'; \$new = Join-Path \$base 'dashboard-new'; \$old = Join-Path \$base 'dashboard-old'
+      \$py = Join-Path \$dir 'dashboard.py'
+      \$files = 'dashboard.py', 'dashboard.html'
       \$up = { try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 http://127.0.0.1:8770/healthz).Content -eq 'mt5-dashboard' } catch { \$false } }
-      if (Get-ScheduledTask -TaskName '$DASH_TASK' -ErrorAction SilentlyContinue) {
-        Disable-ScheduledTask -TaskName '$DASH_TASK' | Out-Null; Stop-ScheduledTask -TaskName '$DASH_TASK'
-        for (\$i = 0; \$i -lt 10 -and (& \$up); \$i++) { Start-Sleep 1 }
+      \$halt = {
+        if (Get-ScheduledTask -TaskName '$DASH_TASK' -ErrorAction SilentlyContinue) {
+          Disable-ScheduledTask -TaskName '$DASH_TASK' | Out-Null; Stop-ScheduledTask -TaskName '$DASH_TASK'
+          for (\$i = 0; \$i -lt 10 -and (& \$up); \$i++) { Start-Sleep 1 }
+        }
+        if (& \$up) { throw 'ダッシュボードが止まらない' }
       }
-      if (& \$up) { throw '前のダッシュボードが止まらない' }
-      \$a = New-ScheduledTaskAction -Execute '$PYW' -Argument ('\"' + \$py + '\"') -WorkingDirectory (Split-Path \$py)
-      \$p = New-ScheduledTaskPrincipal -UserId \$user -LogonType Interactive -RunLevel Limited
-      \$t = @((New-ScheduledTaskTrigger -AtLogOn -User \$user), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)))
-      \$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
-      Register-ScheduledTask -TaskName '$DASH_TASK' -Description 'tradelog: MT5 の損益のダッシュボード（読み取りだけ・注文はしない）' -Action \$a -Principal \$p -Trigger \$t -Settings \$s -Force | Out-Null
-      Set-Content -Encoding ASCII -Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'MT5 Dashboard.url') -Value \"[InternetShortcut]\`r\`nURL=http://127.0.0.1:8770/\"
-      Start-ScheduledTask -TaskName '$DASH_TASK'
-      for (\$i = 0; \$i -lt 15 -and -not (& \$up); \$i++) { Start-Sleep 1 }
-      Start-Sleep 8
-      Get-Content (Join-Path (Split-Path \$py) 'dashboard.log') -Tail 5 -Encoding UTF8
-      if (& \$up) { 'DASH_OK' }")"
+      \$start = {
+        Start-ScheduledTask -TaskName '$DASH_TASK'
+        for (\$i = 0; \$i -lt 15 -and -not (& \$up); \$i++) { Start-Sleep 1 }
+        Start-Sleep 8
+        if (-not (& \$up)) { throw 'ダッシュボードが起動しない' }
+      }
+      \$got = (\$files | ForEach-Object { (Get-FileHash -Algorithm SHA256 (Join-Path \$new \$_)).Hash }) -join ','
+      if (\$got -ne '$sums') { throw '送ったファイルの中身が違う（動いている版はそのまま）' }
+      \$xml = if (Get-ScheduledTask -TaskName '$DASH_TASK' -ErrorAction SilentlyContinue) { Export-ScheduledTask -TaskName '$DASH_TASK' } else { \$null }
+      New-Item -ItemType Directory -Force \$dir, \$old | Out-Null
+      \$files | ForEach-Object { if (Test-Path (Join-Path \$dir \$_)) { Copy-Item -Force (Join-Path \$dir \$_) \$old } }
+      try {
+        & \$halt
+        \$files | ForEach-Object { Copy-Item -Force (Join-Path \$new \$_) \$dir }
+        \$a = New-ScheduledTaskAction -Execute '$PYW' -Argument ('\"' + \$py + '\"') -WorkingDirectory \$dir
+        \$p = New-ScheduledTaskPrincipal -UserId \$user -LogonType Interactive -RunLevel Limited
+        \$t = @((New-ScheduledTaskTrigger -AtLogOn -User \$user), (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)))
+        \$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+        Register-ScheduledTask -TaskName '$DASH_TASK' -Description 'tradelog: MT5 の損益のダッシュボード（読み取りだけ・注文はしない）' -Action \$a -Principal \$p -Trigger \$t -Settings \$s -Force | Out-Null
+        & \$start
+        Set-Content -Encoding ASCII -Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'MT5 Dashboard.url') -Value \"[InternetShortcut]\`r\`nURL=http://127.0.0.1:8770/\"
+        Get-Content (Join-Path \$dir 'dashboard.log') -Tail 5 -Encoding UTF8
+        'DASH_OK'
+      } catch {
+        'FAILED: ' + \$_
+        Get-Content (Join-Path \$dir 'dashboard.log') -Tail 15 -Encoding UTF8 -ErrorAction SilentlyContinue
+        if (\$xml) {
+          try {
+            & \$halt
+            \$files | ForEach-Object { Copy-Item -Force (Join-Path \$old \$_) \$dir }
+            Register-ScheduledTask -TaskName '$DASH_TASK' -Xml \$xml -Force | Out-Null
+            Enable-ScheduledTask -TaskName '$DASH_TASK' | Out-Null
+            & \$start
+            'ROLLED_BACK'
+          } catch { 'ROLLBACK_FAILED: ' + \$_ }
+        }
+      }")"
     printf '%s\n' "$out"
-    printf '%s\n' "$out" | grep -qx DASH_OK || { log "ダッシュボードが起動していない"; exit 1; }
+    printf '%s\n' "$out" | grep -qx DASH_OK || {
+      printf '%s\n' "$out" | grep -qx ROLLED_BACK && log "新しい版が動かなかったので、前の版に戻した" || log "ダッシュボードを入れ替えられなかった"
+      exit 1
+    }
     ;;
   ind)
     IND_REMOTE="AppData/Roaming/MetaQuotes/Terminal/53785E099C927DB68A545C249CDBCE06/MQL5/Indicators/tradelog"

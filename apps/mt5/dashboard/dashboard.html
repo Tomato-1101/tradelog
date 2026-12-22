@@ -60,6 +60,7 @@ tr.new td { animation: flash 2.5s ease-out; }
 #more:hover { color: var(--fg); }
 [hidden] { display: none !important; }
 .scroll { overflow-x: auto; }
+.note { margin: -4px 4px 12px; font-size: 12px; color: var(--muted); }
 h2 { font-size: 13px; font-weight: 600; margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--border); }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
 .two > * { min-width: 0; }
@@ -117,6 +118,7 @@ h2 { font-size: 13px; font-weight: 600; margin: 0; padding: 10px 16px; border-bo
     <div><dt>期待値</dt><dd id="avg">–</dd><small>1 回あたりの平均損益</small></div>
   </dl>
   <div class="panel" id="chart"></div>
+  <p class="note">グラフの横は約定の順、赤い所は最大の落ち込み。損益の合計・落ち込み・カレンダーは約定ごと、回数・勝率・ペイオフ・内訳は閉じ終わった取引ごとに数えます。</p>
   <div class="two">
     <section class="panel">
       <div class="calhead"><h2 id="calname">カレンダー</h2><div><button id="prev" aria-label="前の月">‹</button><button id="next" aria-label="次の月">›</button></div></div>
@@ -135,7 +137,7 @@ h2 { font-size: 13px; font-weight: 600; margin: 0; padding: 10px 16px; border-bo
   </div>
   <div class="panel scroll">
     <table>
-      <thead><tr><th>決済した時刻</th><th>銘柄</th><th>売買</th><th class="num">ロット</th><th class="num">入った値段</th><th class="num">決済の値段</th><th class="num">保有時間</th><th class="num">損益</th></tr></thead>
+      <thead><tr><th>決済した時刻</th><th>銘柄</th><th>売買</th><th class="num">ロット</th><th class="num">平均建値</th><th class="num">平均決済値</th><th class="num">保有時間</th><th class="num">損益</th></tr></thead>
       <tbody id="rows"></tbody>
     </table>
     <button id="more" hidden></button>
@@ -147,7 +149,8 @@ const $ = (id) => document.getElementById(id);
 const NS = 'http://www.w3.org/2000/svg';
 const PAGE = 100;
 const NAME = { today: '今日', week: '今週', all: '全部' };
-let period = localStorage.getItem('mt5-period');
+let period = null;
+try { period = localStorage.getItem('mt5-period'); } catch { /* 保存を使えない設定。期間を覚えないだけ */ }
 if (!NAME[period]) period = 'all';
 let H = null, live = null, liveAt = 0, shown = PAGE, known = null, fresh = new Set(), hoverI = null;
 
@@ -157,6 +160,12 @@ const md = (ms) => { const s = jst(ms); return `${+s.slice(5, 7)}/${+s.slice(8, 
 const day = (ms) => md(ms - 7 * 3600e3); // 取引日（朝 7 時から）
 const hm = (ms) => jst(ms).slice(11, 16);
 const hms = (ms) => jst(ms).slice(11, 19);
+// いまの取引日の始まり（日本時間の朝 7 時 = 世界時 22 時）と、その週の月曜
+const DAY = 86400e3;
+const todayStart = () => Math.floor((Date.now() + 2 * 3600e3) / DAY) * DAY - 2 * 3600e3;
+const weekStart = () => { const t = todayStart(); return t - ((new Date(t + 2 * 3600e3).getUTCDay() + 6) % 7) * DAY; };
+// 期間の成績。MT5 を閉じたまま朝 7 時をまたいだら、昨日の数字を「今日」と出さず空にする
+const view = (k) => (H && (k === 'all' || H.periods[k].start === (k === 'today' ? todayStart() : weekStart())) ? H.periods[k] : null);
 const unit = () => (H && H.currency !== 'JPY' ? H.currency + ' ' : '¥');
 const digits = () => (H && H.currency !== 'JPY' ? 2 : 0);
 const num = (v) => Math.abs(v).toLocaleString('ja-JP', { minimumFractionDigits: digits(), maximumFractionDigits: digits() });
@@ -179,11 +188,11 @@ function niceStep(raw) {
 function draw() {
   const box = $('chart');
   box.textContent = '';
-  const p = H && H.periods[period];
+  const p = view(period);
   if (!p || p.curve.length === 0) {
     const d = document.createElement('div');
     d.className = 'none';
-    d.textContent = H ? `${period === 'all' ? '' : NAME[period] + 'は'}まだ決済した取引がありません` : '取引履歴を読んでいます';
+    d.textContent = !H ? '取引履歴を読んでいます' : !p ? `${NAME[period]}の分は、MT5 が動くと読みます` : `${period === 'all' ? '' : NAME[period] + 'は'}まだ決済した取引がありません`;
     box.appendChild(d);
     return;
   }
@@ -239,7 +248,7 @@ function draw() {
     const q = pts[i], px = x(i);
     vline.setAttribute('x1', px); vline.setAttribute('x2', px); dot.setAttribute('cx', px); dot.setAttribute('cy', y(q[1]));
     cross.setAttribute('visibility', 'visible');
-    tb.textContent = yen(q[1]); t1.textContent = `この決済 ${yen(q[2])}`; t2.textContent = `${md(q[0])} ${hms(q[0])}`;
+    tb.textContent = yen(q[1]); t1.textContent = `この約定 ${yen(q[2])}`; t2.textContent = `${md(q[0])} ${hms(q[0])}`;
     tip.hidden = false;
     tip.style.left = (px + 14 + tip.offsetWidth > W ? px - 14 - tip.offsetWidth : px + 14) + 'px';
   };
@@ -257,7 +266,7 @@ const stale = () => Date.now() - liveAt > 6000;
 const SIDE = { buy: '買い', sell: '売り' };
 const ratio = (v) => (v == null ? '–' : v.toFixed(2));
 const pct = (v) => (v == null ? '–' : (v * 100).toFixed(1) + '%');
-const price = (v) => v.toLocaleString('ja-JP', { maximumFractionDigits: 3 });
+const price = (v) => v.toLocaleString('ja-JP', { maximumFractionDigits: 5 });
 const hold = (sec) => {
   if (sec == null) return '–';
   const t = Math.round(sec), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60);
@@ -279,15 +288,15 @@ function drawLive() {
 }
 
 function drawStats() {
-  const p = H && H.periods[period];
+  const p = view(period);
   $('k-total').textContent = period === 'all' ? '累計損益' : `${NAME[period]}の累計`;
   money('total', p ? p.total : null);
-  money('today', H ? H.periods.today.total : null);
+  money('today', view('today') && view('today').total);
   money('avg', p ? p.avg : null);
-  money('dd', p && p.dd ? -p.dd : null);
+  money('dd', p && p.curve.length ? -p.dd : null);
   $('n').textContent = p ? `${p.n} 回` : '';
   $('win').textContent = pct(p && p.win_rate);
-  $('wl').textContent = p && p.n ? `${p.wins} 勝 / ${p.n} 回` : '';
+  $('wl').textContent = p && p.n ? `${p.wins} 勝 ${p.losses} 敗${p.n > p.wins + p.losses ? ` 引き分け ${p.n - p.wins - p.losses}` : ''}` : '';
   $('pf').textContent = ratio(p && p.pf);
   $('payoff').textContent = ratio(p && p.payoff);
   $('ddr').textContent = '';
@@ -301,7 +310,7 @@ function drawStats() {
   const list = [
     ['平均利益 / 平均損失', [m(q.avg_win), m(neg(q.avg_loss))]],
     ['いちばん大きい勝ち / 負け', [m(q.best > 0 ? q.best : null), m(q.worst < 0 ? q.worst : null)]],
-    ['いまのペイオフで損しない勝率', [[q.even_rate == null ? '–' : `${pct(q.even_rate)} 以上`]]],
+    ['損益が 0 になる勝率 / 実際の勝率（引き分けを除く）', [[pct(q.even_rate)], [pct(q.wins + q.losses ? q.wins / (q.wins + q.losses) : null)]]],
     ['最大の連勝 / 連敗', [[p ? `${q.win_streak} 回` : '–'], [p ? `${q.loss_streak} 回` : '–']]],
     ['いま続いている', [[!q.streak ? '–' : `${Math.abs(q.streak)} ${q.streak > 0 ? '連勝' : '連敗'}`, tone(q.streak || 0)]]],
     ['平均の保有時間（勝ち / 負け）', [[hold(q.hold_win)], [hold(q.hold_loss)]]],
@@ -322,7 +331,7 @@ function drawStats() {
 }
 
 function drawBreakdown() {
-  const by = H && H.periods[period].by;
+  const by = view(period) && view(period).by;
   const label = { symbol: '銘柄', side: '売買', weekday: '曜日', hold: '保有時間', hour: '入った時間帯' };
   for (const k in label) {
     const head = node('tr');
@@ -342,8 +351,9 @@ function drawBreakdown() {
 // カレンダーは期間の切り替えに関係なく、その月の全部の日を出す
 let month = null; // 'YYYY-MM'。null は今月
 const shift = (ym, n) => { const [y, m] = ym.split('-').map(Number); return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7); };
+const thisMonth = () => new Date(todayStart() + 2 * 3600e3).toISOString().slice(0, 7);
 function drawCalendar() {
-  const today = H ? H.day : new Date(Date.now() + 2 * 3600e3).toISOString().slice(0, 10); // 取引日は朝 7 時から
+  const today = new Date(todayStart() + 2 * 3600e3).toISOString().slice(0, 10);
   const ym = month || today.slice(0, 7), data = H ? H.calendar : {};
   const [y, m] = ym.split('-').map(Number);
   const inMonth = Object.keys(data).filter((d) => d.startsWith(ym));
@@ -364,11 +374,20 @@ function drawCalendar() {
     cells.push(c);
   }
   $('cal').replaceChildren(...cells);
+  fitCalendar();
+}
+// 狭い画面で金額の端が欠けないよう、入り切らない分だけ字を縮める
+function fitCalendar() {
+  const bs = [...document.querySelectorAll('#cal b')];
+  for (const b of bs) b.style.fontSize = '';
+  const over = bs.map((b) => [b, b.clientWidth / b.scrollWidth, parseFloat(getComputedStyle(b).fontSize)]).filter((o) => o[1] < 1);
+  for (const [b, k, size] of over) b.style.fontSize = `${Math.floor(size * k * 10) / 10}px`;
 }
 
 function drawRows() {
-  if (!H) { $('rows').replaceChildren(); $('more').hidden = true; return; }
-  const start = H.periods[period].start;
+  const p = view(period);
+  if (!p) { $('rows').replaceChildren(); $('more').hidden = true; return; }
+  const start = p.start;
   const list = H.trades.filter((t) => t.t >= start).reverse();
   $('rows').replaceChildren(...list.slice(0, shown).map((t) => {
     const tr = node('tr', null, fresh.has(t.id) ? 'new' : '');
@@ -401,38 +420,57 @@ function drawAll() {
 }
 
 document.querySelectorAll('.periods button').forEach((b) => b.addEventListener('click', () => {
-  period = b.dataset.p; localStorage.setItem('mt5-period', period);
+  period = b.dataset.p;
+  try { localStorage.setItem('mt5-period', period); } catch { /* 覚えないだけ */ }
   shown = PAGE; hoverI = null; fresh.clear(); drawAll();
 }));
 $('more').addEventListener('click', () => { shown += PAGE; fresh.clear(); drawRows(); });
-$('prev').addEventListener('click', () => { month = shift(month || H.day.slice(0, 7), -1); drawCalendar(); });
-$('next').addEventListener('click', () => { month = shift(month, 1); if (month >= H.day.slice(0, 7)) month = null; drawCalendar(); });
+$('prev').addEventListener('click', () => { month = shift(month || thisMonth(), -1); drawCalendar(); });
+$('next').addEventListener('click', () => { month = shift(month || thisMonth(), 1); if (month >= thisMonth()) month = null; drawCalendar(); });
 let raf = 0;
-new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(draw); }).observe($('chart'));
+new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { draw(); fitCalendar(); }); }).observe($('chart'));
+
+// 口座が替わったら、前の口座の数字も、見ていた月や行も持ち越さない
+function reset() { H = null; live = null; known = null; month = null; hoverI = null; shown = PAGE; fresh.clear(); }
 
 let lastHistory = '';
 function connect() {
   const es = new EventSource('events'); // 切れたらブラウザが自動でつなぎ直す
+  let lastAt = null;
+  es.addEventListener('open', () => { lastAt = null; });
   es.addEventListener('history', (e) => {
     if (e.data === lastHistory) return; // 1 分ごとの取り直しで中身が同じなら描き直さない
     lastHistory = e.data;
-    H = JSON.parse(e.data);
-    if (!H) { known = null; drawAll(); return; } // 口座が替わった
-    const ids = new Set(H.trades.map((t) => t.id));
-    fresh = known ? new Set([...ids].filter((i) => !known.has(i))) : new Set();
-    known = ids;
+    const h = JSON.parse(e.data);
+    if (!h || (H && h.acct !== H.acct)) reset();
+    H = h;
+    if (H) {
+      const ids = new Set(H.trades.map((t) => t.id));
+      fresh = known ? new Set([...ids].filter((i) => !known.has(i))) : new Set();
+      known = ids;
+      if (live && live.acct && live.acct !== H.acct) live = null;
+    }
     drawAll();
   });
   es.addEventListener('live', (e) => {
-    live = JSON.parse(e.data);
-    // つなぎ直した時に届く、止まっている間の古い値を「今」と数えない（PC どうしの時計のずれは 30 秒まで許す）
-    liveAt = Date.now() - live.at > 30e3 ? live.at : Date.now();
+    const d = JSON.parse(e.data), first = lastAt == null;
+    if (d.at === lastAt) return;
+    lastAt = d.at;
+    // つないだ直後の 1 通目は、サーバーが止まっている間の古い値かもしれない。次の値（ふだんは 1 秒後）が来てから「今」として出す
+    if (first) return;
+    if (H && d.acct && d.acct !== H.acct) { reset(); lastHistory = ''; live = d; liveAt = Date.now(); drawAll(); return; }
+    live = d; liveAt = Date.now();
     drawLive(); drawStatus();
   });
   es.addEventListener('error', () => { if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000); });
 }
 connect();
-setInterval(() => { drawStatus(); if (live && stale()) drawLive(); }, 1000);
+if (parent !== window) parent.postMessage('mt5-ready', '*'); // tradelog の枠に、中身が動き出したと伝える
+let drawnDay = todayStart();
+setInterval(() => {
+  if (drawnDay !== todayStart()) { drawnDay = todayStart(); drawAll(); }
+  drawStatus(); if (live && stale()) drawLive();
+}, 1000);
 drawAll();
 </script>
 </body>

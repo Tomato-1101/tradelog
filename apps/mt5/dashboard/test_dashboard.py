@@ -95,6 +95,13 @@ class Aggregate(unittest.TestCase):
         self.assertEqual([(r["k"], r["n"]) for r in a["by"]["hold"]], [("30 秒まで", 3), ("30 秒〜1 分", 3)])
         self.assertEqual([r["k"] for r in a["by"]["side"]], ["buy", "sell"])
 
+    def test_same_millisecond_closes_follow_deal_order(self):
+        # 決済の約定番号は 13（+10）→ 14（+10）→ 15（-10）。ポジション番号の順（1:+10, 2:-10, 3:+10）に並べない
+        deals = [deal(k, 0, 0, 0, k, 0.01) for k in (1, 2, 3)]
+        deals += [deal(13, 5, 1, 1, 1, 0.01, profit=10), deal(14, 5, 1, 1, 3, 0.01, profit=10), deal(15, 5, 1, 1, 2, 0.01, profit=-10)]
+        a = D.build_history(deals, T0 + 10_000)["periods"]["all"]
+        self.assertEqual((a["win_streak"], a["loss_streak"], a["streak"]), (2, 1, -1))
+
     def test_week_excludes_last_week(self):
         week = 7 * 86400
         deals = [deal(1, -week, 0, 0, 1, 0.01), deal(2, -week + 5, 1, 1, 1, 0.01, profit=9), deal(3, 0, 0, 0, 2, 0.01), deal(4, 5, 1, 1, 2, 0.01, profit=4)]
@@ -133,11 +140,16 @@ class Safety(unittest.TestCase):
 
 
 class FakeMt5:
-    """session() の相手役。steps の順に (口座, 履歴, 残高) を 1 周ずつ返し、尽きたら MT5 が閉じた形にする。
+    """session() の相手役。steps の順に (口座, 履歴, 残高, ほか) を 1 周ずつ返し、尽きたら MT5 が閉じた形にする。
+    ほか: total=件数の答え, connected=サーバーとの接続, then=1 周の最後に読んだ時の (口座, 残高)。
     ここに無い関数（注文など）を呼べば AttributeError で落ちる。"""
 
     def __init__(self, steps):
-        self.steps, self.i = steps, 0
+        self.steps, self.i, self.late = steps, 0, False
+
+    def step(self):
+        login, deals, balance, *more = self.steps[self.i]
+        return login, deals, balance, more[0] if more else {}
 
     def initialize(self, path, timeout):
         return True
@@ -148,48 +160,91 @@ class FakeMt5:
     def account_info(self):
         if self.i >= len(self.steps):
             return None
-        login, _, balance = self.steps[self.i]
+        login, _, balance, more = self.step()
+        if self.late and "then" in more:
+            login, balance = more["then"]
         return SimpleNamespace(server="s", login=login, balance=balance, equity=balance, currency="JPY", profit=1.0)
 
     def terminal_info(self):
-        return SimpleNamespace(connected=True)
+        return SimpleNamespace(connected=self.step()[3].get("connected", True)) if self.i < len(self.steps) else None
 
     def history_deals_total(self, a, b):
-        return len(self.steps[self.i][1] or ())
+        _, deals, _, more = self.step()
+        return more.get("total", len(deals or ()))
 
     def history_deals_get(self, a, b):
-        return self.steps[self.i][1]
+        self.late = True
+        return self.step()[1]
 
     def positions_total(self):
         self.i += 1  # 1 周の最後に呼ばれる
+        self.late = False
         return 0
 
 
 class ReaderTest(unittest.TestCase):
     D5 = (deal(1, 0, 0, 0, 7, 0.01), deal(2, 1, 1, 1, 7, 0.01, profit=5))
+    D9 = D5 + (deal(3, 2, 0, 0, 8, 0.01), deal(4, 3, 1, 1, 8, 0.01, profit=4))
 
-    def sessions(self, *runs):
-        got, clock = [], [1000.0]
-        hub = SimpleNamespace(put=lambda k, v: got.append(v["state"] if k == "live" else v and v["periods"]["all"]["n"]))
-        fake = SimpleNamespace(sleep=lambda s: clock.__setitem__(0, clock[0] + 6), monotonic=lambda: clock[0], time=time.time)
+    def sessions(self, *runs, tick=6):
+        """画面へ送った物の並び。履歴は回数（消した時は None）、いまの値は状態。残高は self.balances に残す。"""
+        got, clock, self.balances, self.accts = [], [1000.0], [], []
+
+        def put(**items):
+            for k, v in items.items():
+                got.append(v["state"] if k == "live" else v and v["periods"]["all"]["n"])
+                if k == "live":
+                    self.balances.append(v.get("balance"))
+                if v:
+                    self.accts.append(v.get("acct"))
+        fake = SimpleNamespace(sleep=lambda s: clock.__setitem__(0, clock[0] + tick), monotonic=lambda: clock[0], time=time.time)
         with mock.patch.object(D, "time", fake):
-            rd = D.Reader(hub, None)
+            rd = D.Reader(SimpleNamespace(put=put), None)
             for steps in runs:
                 rd.mt5 = FakeMt5(steps)
                 rd.session()
         return got
 
-    def test_account_switch_drops_old_history(self):
-        self.assertEqual(self.sessions([(1, self.D5, 5), (2, None, 0), (2, self.D5, 5)]), [1, "ok", None, "bad", 1, "ok"])
+    def test_account_switch_drops_old_numbers(self):
+        got = self.sessions([(1, self.D5, 5), (2, None, 0), (2, self.D9, 9)])
+        self.assertEqual(got, [None, "sync", 1, "ok", None, "sync", "bad", 2, "ok"])
+        self.assertEqual(self.balances, [None, 5, None, 0, 9])  # 替わった瞬間に前の口座の残高も消える
+        self.assertEqual(len(set(self.accts)), 2)
+        self.assertNotIn(None, self.accts)
 
     def test_switch_while_closed(self):
-        self.assertEqual(self.sessions([(1, self.D5, 5)], [(2, None, 0)]), [1, "ok", None, "bad"])
+        self.assertEqual(self.sessions([(1, self.D5, 5)], [(2, None, 0)]), [None, "sync", 1, "ok", None, "sync", "bad"])
+
+    def test_switch_while_reading_sends_neither(self):
+        # 履歴を読んでいる間に口座が替わった。どちらの口座の数字も送らず、次の周で切り替える
+        got = self.sessions([(1, self.D5, 5, {"then": (2, 9)}), (2, self.D9, 9)])
+        self.assertEqual(got, [None, "sync", None, "sync", 2, "ok"])
 
     def test_failed_read_is_not_ok(self):
-        self.assertEqual(self.sessions([(1, None, 0), (1, self.D5, 5)]), ["bad", 1, "ok"])
+        self.assertEqual(self.sessions([(1, None, 0), (1, self.D5, 5)]), [None, "sync", "bad", 1, "ok"])
 
-    def test_half_synced_history_does_not_replace_graph(self):
-        self.assertEqual(self.sessions([(1, self.D5, 5)], [(1, (), 5), (1, self.D5, 5)]), [1, "ok", "ok", 1, "ok"])
+    def test_half_synced_history_keeps_graph_and_is_not_ok(self):
+        self.assertEqual(self.sessions([(1, self.D5, 5)], [(1, (), 5), (1, self.D5, 5)]), [None, "sync", 1, "ok", "sync", 1, "ok"])
+
+    def test_fewer_deals_than_total_is_retried(self):
+        steps = [(1, self.D5, 5), (1, self.D5, 9, {"total": 4}), (1, self.D9, 9)]
+        self.assertEqual(self.sessions(steps), [None, "sync", 1, "ok", "sync", 2, "ok"])
+
+    def test_disconnected_never_replaces_graph(self):
+        off = {"connected": False}
+        steps = [(1, self.D5, 5)] + [(1, (), 5, off)] * 30 + [(1, (), 5), (1, self.D9, 9)]
+        self.assertEqual(self.sessions(steps), [None, "sync", 1, "ok"] + ["offline"] * 30 + ["sync", 2, "ok"])
+
+    def test_lasting_gap_is_shown_but_never_with_fewer_deals(self):
+        # 残高との差が消えない時は 120 秒待ってから出す。その後の決済は、差が同じなら待たずに出す
+        got = self.sessions([(1, self.D5, 6)] * 22 + [(1, self.D9, 10)])
+        self.assertEqual(got, [None, "sync"] + ["sync"] * 20 + [1, "ok", "ok", 2, "ok"])
+        got = self.sessions([(1, self.D9, 9)] + [(1, self.D5, 9)] * 40)
+        self.assertEqual(got, [None, "sync", 2, "ok"] + ["sync"] * 40)
+
+    def test_balance_is_read_after_history(self):
+        self.sessions([(1, self.D5, 5, {"then": (1, 5)}), (1, self.D9, 5, {"then": (1, 9)})])
+        self.assertEqual(self.balances, [None, 5, 9])
 
     def test_waits_for_window_before_connecting(self):
         seen = iter([False, True, True, False, True, True, True, True, True])
@@ -220,10 +275,10 @@ class Http(unittest.TestCase):
             c.close()
 
     def test_events_push(self):
-        self.hub.put("live", {"state": "ok"})
+        self.hub.put(live={"state": "ok"})
         c, r = self.get("/events")
         self.assertEqual([r.readline(), r.readline(), r.readline()], [b"event: live\n", b'data: {"state":"ok"}\n', b"\n"])
-        self.hub.put("history", {"n": 1})
+        self.hub.put(history={"n": 1})
         self.assertEqual([r.readline(), r.readline()], [b"event: history\n", b'data: {"n":1}\n'])
         c.close()
 

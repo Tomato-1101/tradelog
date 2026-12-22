@@ -1,12 +1,18 @@
 'use client';
-// Windows への転送を保ちながらダッシュボードを出す。一度出したら消さない（切れた時の表示は中の画面が出す）。
-import { useEffect, useState } from 'react';
+// Windows への転送を保ちながらダッシュボードを出す。中の画面が動き出したら触らない（切れた時の表示も張り直しも中の画面がやる）。
+// 読み込みの途中で転送が切れて動き出さなかった時だけ、次につながった時に読み直す。
+import { useEffect, useRef, useState } from 'react';
 import type { TunnelStatus } from '@/lib/mt5/tunnel';
 
 export default function Mt5Frame({ src }: { src: string }) {
-  const [ready, setReady] = useState(false);
+  const [load, setLoad] = useState(0); // 0 はまだ出していない。増やすと読み直す
+  const started = useRef(false);
   const [message, setMessage] = useState('Windows につないでいます');
   useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin === new URL(src).origin && e.data === 'mt5-ready') started.current = true;
+    };
+    window.addEventListener('message', onMessage);
     let stop = false;
     let timer: ReturnType<typeof setTimeout>;
     const check = async () => {
@@ -17,15 +23,16 @@ export default function Mt5Frame({ src }: { src: string }) {
         s = { ok: false, message: 'tradelog の web につながりません' };
       }
       if (stop) return;
-      if (s.ok) setReady(true);
-      else setMessage(s.message);
+      if (s.ok && !started.current) setLoad((n) => n + 1);
+      if (!s.ok) setMessage(s.message);
       timer = setTimeout(check, 10_000);
     };
     void check();
     return () => {
       stop = true;
+      window.removeEventListener('message', onMessage);
       clearTimeout(timer);
     };
-  }, []);
-  return ready ? <iframe className="mt5-frame" src={src} title="MT5 の損益" /> : <div className="empty">{message}</div>;
+  }, [src]);
+  return load ? <iframe key={load} className="mt5-frame" src={src} title="MT5 の損益" /> : <div className="empty">{message}</div>;
 }

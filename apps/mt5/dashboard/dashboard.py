@@ -4,7 +4,8 @@
 - 1 秒ごとに口座の数字と約定の件数を見て、件数が変わったら履歴を全部取り直す。画面へは Server-Sent Events で送る。
 - 127.0.0.1 だけで待ち受ける（ほかの端末からは開けない。Mac からは SSH の転送を通す）。
 - 時刻: Exness のサーバーは GMT+0 で固定（公式の説明と account.json の実測が一致）なので、約定の時刻をそのまま UTC として扱う。
-- MT5 が起動していない時は待つだけ。MetaTrader5.initialize() は MT5 を勝手に起動するので、動いているのを確かめてから呼ぶ。
+- MT5 が起動していない時は待つだけ。MetaTrader5.initialize() は MT5 を勝手に起動するので、動いているのを確かめてから呼び、
+  確かめた直後に閉じられた時のために、このプロセスから別のプログラムを起動できないようにしておく（forbid_children）。
 - 利用者の画面の中で動かす（タスクスケジューラの Interactive）。SSH の中からは動いている MT5 に届かない。
 """
 import datetime as dt
@@ -13,6 +14,7 @@ import json
 import logging
 import logging.handlers
 import os
+import secrets
 import sys
 import threading
 import time
@@ -26,6 +28,7 @@ DAY_START_HOUR_JST = 7  # 取引日の始まり（復習・TodayStats と同じ�
 POLL_SEC = 1.0
 HANG_SEC = 600  # MT5 の返事がこの秒数無ければ自分を終わらせ、タスクに起こし直してもらう（MT5 には触らない）
 REFRESH_SEC = 60  # 件数が変わらなくても履歴を取り直す間隔
+SETTLE_SEC = 120  # 履歴と残高が合わない時に、同期の途中とみて待つ長さ。過ぎたら差を添えて出す
 log = logging.getLogger("dashboard")
 
 
@@ -54,7 +57,7 @@ def build_trades(deals):
     for d in deals:
         if not is_trade(d) or not d.position_id:
             continue
-        p = pos.setdefault(d.position_id, {"symbol": d.symbol, "side": None, "in": 0.0, "out": 0.0, "in_v": 0.0, "out_v": 0.0, "pnl": 0.0, "open": None, "t": 0})
+        p = pos.setdefault(d.position_id, {"symbol": d.symbol, "side": None, "in": 0.0, "out": 0.0, "in_v": 0.0, "out_v": 0.0, "pnl": 0.0, "open": None, "t": (0, 0)})
         if d.entry == 0:
             if p["side"] is None:
                 p["side"], p["open"] = "buy" if d.type == 0 else "sell", d.time_msc
@@ -63,15 +66,14 @@ def build_trades(deals):
         else:
             p["out"] += d.volume
             p["out_v"] += d.volume * d.price
-            p["t"] = max(p["t"], d.time_msc)
+            p["t"] = max(p["t"], (d.time_msc, d.ticket))
         p["pnl"] += net(d)
-    out = [
-        {"id": k, "t": p["t"], "open": p["open"], "symbol": p["symbol"], "side": p["side"], "lot": round(p["in"], 4), "pnl": round(p["pnl"], 2),
+    done = sorted(((k, p) for k, p in pos.items() if p["in"] > 0 and p["out"] >= p["in"] - 1e-9), key=lambda x: x[1]["t"])
+    return [  # 決済した順。同じミリ秒の決済は約定番号の順（グラフと同じ並び）
+        {"id": k, "t": p["t"][0], "open": p["open"], "symbol": p["symbol"], "side": p["side"], "lot": round(p["in"], 4), "pnl": round(p["pnl"], 2),
          "in": round(p["in_v"] / p["in"], 5), "out": round(p["out_v"] / p["out"], 5)}
-        for k, p in pos.items()
-        if p["in"] > 0 and p["out"] >= p["in"] - 1e-9
+        for k, p in done
     ]
-    return sorted(out, key=lambda x: (x["t"], x["id"]))
 
 
 def mean(xs):
@@ -210,10 +212,12 @@ class Hub:
         self.cond = threading.Condition()
         self.data = {"history": (0, None), "live": (0, None)}
 
-    def put(self, name, obj):
-        body = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+    def put(self, **items):
+        """一緒に渡した物は、画面にも必ず一緒に届く。"""
+        bodies = {k: json.dumps(v, ensure_ascii=False, separators=(",", ":")).encode() for k, v in items.items()}
         with self.cond:
-            self.data[name] = (self.data[name][0] + 1, body)
+            for k, b in bodies.items():
+                self.data[k] = (self.data[k][0] + 1, b)
             self.cond.notify_all()
 
     def wait_new(self, seen, timeout):
@@ -262,14 +266,40 @@ def terminal_ready(path=TERMINAL):
     return bool(found) and all(found)
 
 
+def forbid_children():
+    """このプロセスから別のプログラムを起動できなくする（Windows のジョブで、同時に動ける数を自分 1 つに限る）。
+
+    窓を確かめてから initialize() までの一瞬に本人が MT5 を閉じても、起動し直させないため。"""
+    import ctypes
+    from ctypes import wintypes
+
+    class Limits(ctypes.Structure):  # JOBOBJECT_BASIC_LIMIT_INFORMATION
+        _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("LimitFlags", wintypes.DWORD), ("c", ctypes.c_size_t), ("d", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD), ("e", ctypes.c_size_t), ("f", wintypes.DWORD), ("g", wintypes.DWORD)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    job = k32.CreateJobObjectW(None, None)
+    lim = Limits(LimitFlags=0x8, ActiveProcessLimit=1)  # JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+    if not (job and k32.SetInformationJobObject(job, 2, ctypes.byref(lim), ctypes.sizeof(lim)) and k32.AssignProcessToJobObject(job, k32.GetCurrentProcess())):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 class Reader(threading.Thread):
     def __init__(self, hub, mt5, ready=terminal_ready, beat=lambda: None):
         super().__init__(daemon=True, name="mt5")
         self.hub, self.mt5, self.ready, self.beat = hub, mt5, ready, beat
-        self.account = None  # いま画面に出している履歴の口座（サーバー, 番号）
+        self.who = None  # いまの口座（サーバー, 番号）。画面には出さず、代わりに口座ごとの使い捨ての目印 acct を付ける
+        self.acct = None
+        self.count = 0  # 画面に出している履歴の約定の数
+        self.shown = False
+        self.accepted = 0.0  # 待っても無くならないと分かった、残高との差
 
     def live(self, state, **more):
-        self.hub.put("live", {"state": state, "at": int(time.time() * 1000), **more})
+        self.hub.put(live={"state": state, "at": int(time.time() * 1000), **more})
 
     def run(self):
         while True:
@@ -290,8 +320,7 @@ class Reader(threading.Thread):
             seen = seen + 1 if self.ready() else 0
             if seen >= 5:
                 return
-            if seen == 0:
-                self.live("off")
+            self.live("off")
             time.sleep(1 if seen else 3)
 
     def session(self):
@@ -299,7 +328,8 @@ class Reader(threading.Thread):
         if not mt5.initialize(TERMINAL, timeout=10_000):
             raise RuntimeError(f"initialize: {mt5.last_error()}")
         log.info("MT5 につながった")
-        key, tried, gap, began, bad = None, float("-inf"), None, time.monotonic(), False
+        # since: 履歴が揃わなくなった時刻。揃っていれば None
+        key, tried, since, failed, before = None, float("-inf"), None, False, time.monotonic()
         first = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
         while True:
             self.beat()
@@ -309,35 +339,48 @@ class Reader(threading.Thread):
                 log.info("口座を読めない: %s", mt5.last_error())
                 return
             who = (acc.server, acc.login)
-            if self.account not in (None, who):  # 口座が替わった。前の口座の履歴を新しい口座の数字と並べない
-                self.account, key, tried, gap, began = None, None, float("-inf"), None, t0
-                self.hub.put("history", None)
-            now_ms = int(time.time() * 1000)
-            last = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=2)
-            new_key = (who, mt5.history_deals_total(first, last), trading_day(now_ms))
-            starting = t0 - began < 120
-            # 読めなかった時と、つながった直後で残高と合わない時（履歴の同期の途中）は 5 秒おきに取り直す
-            wait = 5 if bad or (gap and starting) else REFRESH_SEC
-            if (new_key != key and not bad) or t0 - tried > wait:
-                tried = t0
-                deals = mt5.history_deals_get(first, last)
-                acc2 = mt5.account_info()
-                bad = deals is None or acc2 is None or (acc2.server, acc2.login) != who
-                if bad:
-                    log.info("履歴を読めない: %s", mt5.last_error())
-                else:
-                    h = build_history(deals, now_ms, acc2.balance, acc2.currency)
-                    gap, key = h["gap"], new_key
-                    # つなぎ直した直後の、揃っていない履歴で、出ているグラフを消さない
-                    if not (gap and starting and self.account == who):
-                        self.hub.put("history", h)
-                        self.account = who
-            state = "offline" if not term.connected else "bad" if bad else "ok" if self.account == who else "sync"
-            self.live(state, floating=round(acc.profit, 2), balance=round(acc.balance, 2), equity=round(acc.equity, 2), positions=mt5.positions_total())
-            took = time.monotonic() - t0
-            if took > 1:
-                log.info("MT5 の返事が遅い: %.1f 秒", took)
-            time.sleep(max(0.2, POLL_SEC - took))
+            if who != self.who:  # 口座が替わった。前の口座の履歴も残高も、新しい口座の数字と並べない
+                self.who, self.acct, self.count, self.shown, self.accepted = who, secrets.token_hex(4), 0, False, 0.0
+                key, since = None, None
+                self.hub.put(history=None, live={"state": "sync", "at": int(time.time() * 1000), "acct": self.acct})
+            if not term.connected or t0 - before > 30:  # 切れている間は履歴を触らない。つながった時・スリープから戻った時は取り直す
+                key, since = None, None
+            before = t0
+            if term.connected:
+                now_ms = int(time.time() * 1000)
+                last = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=2)
+                total, day = mt5.history_deals_total(first, last), trading_day(now_ms)
+                wait = REFRESH_SEC if since is None else 1 if t0 - since < 10 else 5
+                if (since is None and (total, day) != key) or t0 - tried >= wait:
+                    tried = t0
+                    deals = mt5.history_deals_get(first, last)
+                    acc2 = mt5.account_info()
+                    failed = deals is None or total is None or acc2 is None
+                    ok = not failed and (acc2.server, acc2.login) == who and len(deals) >= total
+                    if ok:
+                        h = {"acct": self.acct, **build_history(deals, now_ms, acc2.balance, acc2.currency)}
+                        # 残高と合わない履歴は同期の途中とみて、出ているグラフを残したまま待つ。待っても合わなければ差を添えて出す。
+                        # ただし、出している物より約定が少ない履歴では置き換えない
+                        ok = abs(h["gap"]) < 0.01 or (len(deals) >= self.count and (
+                            abs(h["gap"] - self.accepted) < 0.01 or (since is not None and t0 - since >= SETTLE_SEC)))
+                    if ok:
+                        self.hub.put(history=h)
+                        self.count, self.shown, self.accepted = len(deals), True, h["gap"]
+                        key, since = (len(deals), day), None
+                    else:
+                        if since is None:
+                            since = t0
+                            log.info("履歴が揃っていない（%s 件中 %s 件）: %s", total, None if deals is None else len(deals), mt5.last_error())
+            state = "offline" if not term.connected else "ok" if self.shown and since is None else "bad" if failed else "sync"
+            # 履歴を読む間に古くなるので、口座の数字は最後に読み直す。返事が遅れた数字と、替わった口座の数字は出さない
+            t1 = time.monotonic()
+            acc, positions = mt5.account_info(), mt5.positions_total()
+            now = time.monotonic()
+            if acc is not None and (acc.server, acc.login) == who and now - t1 < 3:
+                self.live(state, acct=self.acct, floating=round(acc.profit, 2), balance=round(acc.balance, 2), equity=round(acc.equity, 2), positions=positions)
+            if now - t0 > 1:
+                log.info("MT5 の返事が遅い: %.1f 秒", now - t0)
+            time.sleep(max(0.2, POLL_SEC - (now - t0)))
 
 
 # ---------- 配る ----------
@@ -413,6 +456,11 @@ def main():
         import MetaTrader5 as mt5
     except ImportError:
         log.exception("MetaTrader5 の部品が無い")
+        return 1
+    try:
+        forbid_children()
+    except OSError:
+        log.exception("別のプログラムの起動を禁じられない。MT5 を勝手に起動する恐れがあるので動かさない")
         return 1
     hub = Hub()
     try:
