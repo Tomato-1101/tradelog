@@ -9,6 +9,7 @@ export default function Mt5Frame({ src }: { src: string }) {
   const started = useRef(false);
   const [message, setMessage] = useState('Windows につないでいます');
   useEffect(() => {
+    started.current = false;
     const onMessage = (e: MessageEvent) => {
       if (e.origin === new URL(src).origin && e.data === 'mt5-ready') started.current = true;
     };
@@ -24,7 +25,10 @@ export default function Mt5Frame({ src }: { src: string }) {
       }
       if (stop) return;
       if (s.ok && !started.current) setLoad((n) => n + 1);
-      if (!s.ok) setMessage(s.message);
+      if (!s.ok) {
+        setMessage(s.message);
+        if (!started.current) setLoad(0); // 動き出す前に切れたら、ブラウザのエラー画面ではなく案内を出す
+      }
       timer = setTimeout(check, 10_000);
     };
     void check();
