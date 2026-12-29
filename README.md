@@ -1,6 +1,7 @@
 # tradelog
 
 MT5 の取引の成績をリアルタイムで見るダッシュボード（2026-12-22 から最初の画面。中身は `apps/mt5/dashboard`、説明は `docs/mt5-review.md`。どこからでも見る方は `apps/mt5/cloud`）。
+含み損が資産の何%かで全部決済する EA は `apps/mt5/experts`、使い方は `docs/equity-guard.md`。
 
 以下は、それまでの日本株デイトレの練習と振り返りの部分。画面は `/trades`・`/stats`・`/review` に残してある（リンクは出していない）。お金を使わずにローカルで完結する。
 
