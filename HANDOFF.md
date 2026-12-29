@@ -13,7 +13,7 @@
 
 ## 資金ガード EA（12-30）
 - 目的: 友だちが使う、含み損が資産の何%かで全部決済する EA（`apps/mt5/experts/EquityGuard.mq5`、説明書 `docs/equity-guard.md`）。
-- 現状: 完成。試験は `python3 apps/mt5/experts/test/test_equity_guard.py` とデモのテスター 12 本を通過。本人の MT5 には入れない（12-30 本人）。友だちには zip（EA と PDF の説明書）を本人が LINE で渡す。
+- 現状: 完成。試験は `python3 apps/mt5/experts/test/test_equity_guard.py` とデモのテスター 12 本を通過。本人の Windows の MT5 には入れない（12-30 本人）。Mac の MT5 には入れ、本人がデモで試している。Mac には左のサイドバー付きの画面「Side」も用意した（元の画面は `Scalp`、控えは MT5 のフォルダの `backup-20261230`）。友だちには zip（ダブルクリックで入る bat・EA・PDF の説明書）を本人が LINE で渡す。
 - 次: 友だちの口座で、デモか小さい%で一度閉じるか見てもらう（ネッティング口座・手でのボタン押しは本物の MT5 では未確認）。
 
 ## MT5 損益のダッシュボード（12-22 更新）
