@@ -25,7 +25,11 @@ SBI・ペーパーの画面とデータはリンクを外して残してある�
 4. 長丁場の実装はコンテキスト枯渇で分断された実績あり（3回）。
    フェーズ・恒久要件・現在地は `HANDOFF.md` に書いてから進める（`session-handoff` スキル）。
 
+5. **EA（MQL5）は、書く前に `~/.claude/lessons-mt5-ea.md` を読む。** 初版は普通の場面だけ試し、レビュー5回で何十件も直した。
+   遅れ・切断・開き直し・設定変更・ネッティング口座の場面を、先に `apps/mt5/experts/test/cases.cpp` に入れてから書く。
+
 ## 検証コマンド
+- EA: `python3 apps/mt5/experts/test/test_equity_guard.py`（Mac だけで動くにせものの MT5。約10秒）
 
 - web: `cd apps/web && npm test`（vitest。実 CSV のゴールデンは `data/raw/sbi/SaveFile_*.csv` が無ければ skip）
 - web: `cd apps/web && npm run build`（型 + ビルド）
